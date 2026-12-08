@@ -1,0 +1,273 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Information representing a registered user profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "The unique Firebase Auth identifier for the user."
+        },
+        "email": {
+          "type": "string",
+          "description": "User's verified email address."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the user email is verified."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The date-time the user profile was initialized."
+        },
+        "preferences": {
+          "type": "object",
+          "description": "User custom UI preferences and settings."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["recruit", "pro", "syndicate"],
+          "description": "User subscription tier (free Recruit, Sensei Pro, or Esports Syndicate)."
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["active", "trial", "canceled", "free"],
+          "description": "Current status of monetization pass."
+        },
+        "neuralCredits": {
+          "type": "integer",
+          "description": "Available compute credits for AI VOD and telemetry analysis."
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "annual", "lifetime"],
+          "description": "Active billing interval."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The date-time preferences were last updated."
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "TrainingTask": {
+      "title": "Training Task",
+      "description": "Homework and skill refinement target assigned to or customized by the user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique task identifier."
+        },
+        "userId": {
+          "type": "string",
+          "description": "The owner user's UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "The main task description or title."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["High", "Medium", "Low"],
+          "description": "Task priority class."
+        },
+        "game": {
+          "type": "string",
+          "description": "Game related to the training node."
+        },
+        "progress": {
+          "type": "integer",
+          "description": "Completion metric from 0 to 100."
+        },
+        "timeSpent": {
+          "type": "integer",
+          "description": "Time spent in seconds on the training task."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp."
+        }
+      },
+      "required": ["id", "userId", "title", "priority", "game", "progress", "timeSpent", "createdAt", "updatedAt"]
+    },
+    "ClinicMarker": {
+      "title": "Clinic VOD Marker",
+      "description": "A tagged gameplay telemetry mark overlayed onto a user's gameplay VOD review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique marker identifier."
+        },
+        "userId": {
+          "type": "string",
+          "description": "The user UID associated with the marker review."
+        },
+        "type": {
+          "type": "string",
+          "description": "VOD detection type (e.g. Precision Weave, Gap Jump)."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "VOD frame timestamp (HH:MM or MM:SS)."
+        },
+        "confidence": {
+          "type": "number",
+          "description": "AI detection model confidence rating."
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed telemetry narrative."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        }
+      },
+      "required": ["id", "userId", "type", "timestamp", "confidence", "description", "createdAt"]
+    },
+    "MetaEntity": {
+      "title": "Meta Entity",
+      "description": "Tactical geometries, heroes and protocol structures.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique hero/tactic entity ID."
+        },
+        "userId": {
+          "type": "string",
+          "description": "The creator or owner user's UID (or 'global')."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display name of the entity."
+        },
+        "type": {
+          "type": "string",
+          "description": "Type of meta-protocol (e.g. Hero, Technology, Tactic)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Exploit explanation or details."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Synced", "Pending", "Processing"],
+          "description": "Synchronization state with Aetherium."
+        },
+        "meta": {
+          "type": "string",
+          "description": "Name of the associated game/meta system."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        }
+      },
+      "required": ["id", "userId", "title", "type", "description", "status", "meta", "createdAt"]
+    },
+    "CoachedClient": {
+      "title": "Coached Client Record",
+      "description": "Athlete profile, telemetry audit, and training status enrolled in Buddy Sensei coaching.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique client record identifier."
+        },
+        "userId": {
+          "type": "string",
+          "description": "The coach or manager UID managing the client."
+        },
+        "gamerTag": {
+          "type": "string",
+          "description": "Player handle or gamertag."
+        },
+        "email": {
+          "type": "string",
+          "description": "Contact email of the athlete."
+        },
+        "game": {
+          "type": "string",
+          "description": "Primary game discipline."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["recruit", "pro", "syndicate"],
+          "description": "Subscription pass tier."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["optimal", "on_track", "bottlenecked", "at_risk"],
+          "description": "Current performance and sync status."
+        },
+        "syncEfficiency": {
+          "type": "integer",
+          "description": "Overall telemetry synchronization score from 0 to 100."
+        },
+        "coachAssessment": {
+          "type": "string",
+          "description": "Coach diagnosis and strategic notes."
+        },
+        "metrics": {
+          "type": "object",
+          "description": "Diagnostic telemetry metrics: aimDiscipline, positioning, cooldownDiscipline, reactionLatencyMs, vodReviewsCompleted."
+        },
+        "assignedTasks": {
+          "type": "array",
+          "description": "Embedded list of coach-assigned training tasks with status and priority."
+        },
+        "recentActivity": {
+          "type": "array",
+          "description": "Embedded list of chronological athlete activity events and milestones."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp."
+        }
+      },
+      "required": ["id", "userId", "gamerTag", "email", "game", "tier", "status", "syncEfficiency", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Private registered user profile documents."
+    },
+    "/tasks/{taskId}": {
+      "schema": "TrainingTask",
+      "description": "Individual locker room homework tasks created by or assigned to users."
+    },
+    "/clinicMarkers/{markerId}": {
+      "schema": "ClinicMarker",
+      "description": "Clinic telemetry event marks linked to gameplay analysis."
+    },
+    "/metaEntities/{entityId}": {
+      "schema": "MetaEntity",
+      "description": "Hero roster and tactical geometrical blueprints."
+    },
+    "/clients/{clientId}": {
+      "schema": "CoachedClient",
+      "description": "Coached athlete profiles and assessment records."
+    }
+  }
+}

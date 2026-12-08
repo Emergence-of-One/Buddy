@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#050814"/>
+      <stop offset="50%" stop-color="#0a1128"/>
+      <stop offset="100%" stop-color="#1c0a2a"/>
+    </linearGradient>
+    <linearGradient id="neonCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="neonPink" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ec4899"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+    <linearGradient id="glitch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#ef4444" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background Cyberpunk City Canvas -->
+  <rect width="1280" height="720" fill="url(#bg)"/>
+
+  <!-- Perspective Grid Lines -->
+  <g stroke="#1e293b" stroke-width="1" opacity="0.6">
+    <line x1="0" y1="500" x2="1280" y2="500"/>
+    <line x1="0" y1="560" x2="1280" y2="560"/>
+    <line x1="0" y1="630" x2="1280" y2="630"/>
+    <line x1="0" y1="710" x2="1280" y2="710"/>
+    <line x1="640" y1="450" x2="0" y2="720"/>
+    <line x1="640" y1="450" x2="300" y2="720"/>
+    <line x1="640" y1="450" x2="640" y2="720"/>
+    <line x1="640" y1="450" x2="980" y2="720"/>
+    <line x1="640" y1="450" x2="1280" y2="720"/>
+  </g>
+
+  <!-- Distant City Skyline & Bridge -->
+  <path d="M 50 480 L 150 420 L 220 480 L 350 380 L 480 480 L 600 320 L 750 480 L 920 350 L 1100 480 L 1250 430 L 1280 480 L 1280 720 L 0 720 Z" fill="#030712" opacity="0.9"/>
+  <rect x="520" y="380" width="240" height="35" rx="4" fill="#000000" stroke="#f43f5e" stroke-width="2"/>
+  <text x="640" y="403" fill="#f43f5e" font-family="monospace" font-size="16" font-weight="900" text-anchor="middle" letter-spacing="3">KABAYAN FOODS • NIGHT CITY</text>
+
+  <!-- Mirror Reflection Surface with Tear / Glitch -->
+  <rect x="780" y="160" width="380" height="420" rx="8" fill="#0f172a" fill-opacity="0.7" stroke="#38bdf8" stroke-width="2"/>
+  <line x1="780" y1="360" x2="1160" y2="385" stroke="#ef4444" stroke-width="4" stroke-dasharray="10 5"/>
+  <rect x="780" y="350" width="380" height="40" fill="url(#glitch)"/>
+  <text x="970" y="340" fill="#ef4444" font-family="monospace" font-size="12" font-weight="bold" text-anchor="middle">⚠️ VRAM HEAP DEADLOCK (00:35.402)</text>
+  <text x="970" y="415" fill="#fca5a5" font-family="monospace" font-size="10" text-anchor="middle">Photo Mode Save Conflict / Quick Resume Tear</text>
+
+  <!-- Aim Vector Crosshair & Bounding Box Overlays -->
+  <!-- Target 1 (Kabayan Bridge Sentry) -->
+  <rect x="240" y="240" width="180" height="280" fill="none" stroke="#22c55e" stroke-width="2" stroke-dasharray="6 3"/>
+  <text x="245" y="232" fill="#22c55e" font-family="monospace" font-size="11" font-weight="bold">TARGET_SENTRY [0.98 Conf]</text>
+  <line x1="240" y1="240" x2="260" y2="240" stroke="#22c55e" stroke-width="4"/>
+  <line x1="240" y1="240" x2="240" y2="260" stroke="#22c55e" stroke-width="4"/>
+
+  <!-- Computer Vision Aim Vector Deviance -->
+  <line x1="640" y1="360" x2="330" y2="380" stroke="#06b6d4" stroke-width="2" stroke-dasharray="4 4"/>
+  <circle cx="640" cy="360" r="16" fill="none" stroke="#06b6d4" stroke-width="2"/>
+  <line x1="640" y1="330" x2="640" y2="390" stroke="#06b6d4" stroke-width="2"/>
+  <line x1="610" y1="360" x2="670" y2="360" stroke="#06b6d4" stroke-width="2"/>
+  <circle cx="330" cy="380" r="8" fill="#f43f5e" fill-opacity="0.8"/>
+  <text x="345" y="385" fill="#06b6d4" font-family="monospace" font-size="11">Aim Vector Deviance: 0.4°</text>
+
+  <!-- HUD Telemetry Top Bar -->
+  <rect x="40" y="30" width="1200" height="50" rx="10" fill="#030712" fill-opacity="0.85" stroke="#334155" stroke-width="1.5"/>
+  <text x="60" y="60" fill="#06b6d4" font-family="monospace" font-size="14" font-weight="bold">BUDDY CV_ANALYSIS // CB2077-001</text>
+  <text x="440" y="60" fill="#94a3b8" font-family="monospace" font-size="12">VOD: Brain Wash Kabayan PISCES</text>
+  <text x="820" y="60" fill="#f59e0b" font-family="monospace" font-size="12">TIMESTAMP: 00:35 (6:09 AM UTC)</text>
+  <text x="1100" y="60" fill="#ef4444" font-family="monospace" font-size="12" font-weight="bold">60fps → 0fps</text>
+
+  <!-- Bottom Spec Bar -->
+  <rect x="40" y="650" width="1200" height="40" rx="8" fill="#030712" fill-opacity="0.85" stroke="#1e293b" stroke-width="1"/>
+  <text x="60" y="675" fill="#64748b" font-family="monospace" font-size="11">CONSOLE: Xbox One OS 10.0.26100.7815</text>
+  <text x="420" y="675" fill="#64748b" font-family="monospace" font-size="11">BANDWIDTH: 400Mbps FIBER</text>
+  <text x="720" y="675" fill="#64748b" font-family="monospace" font-size="11">LATENCY: 4ms ROUND-TRIP</text>
+  <text x="980" y="675" fill="#22c55e" font-family="monospace" font-size="11" font-weight="bold">QR OVERRIDE: PURGED &amp; LOCKED</text>
+</svg>

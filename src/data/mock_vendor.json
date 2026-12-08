@@ -1,0 +1,32 @@
+[
+  {
+    "category": "CPU",
+    "items": [
+      {"sku": "AMD Ryzen 9 7950X", "price": 549.00, "description": "16 Cores, 32 Threads. High-end multicore performance."},
+      {"sku": "Intel Core i9-14900K", "price": 589.00, "description": "24 Cores. Peak single-core and gaming speed."},
+      {"sku": "AMD Ryzen 7 7800X3D", "price": 399.00, "description": "Ultimate gaming CPU with 3D V-Cache."}
+    ]
+  },
+  {
+    "category": "GPU",
+    "items": [
+      {"sku": "NVIDIA GeForce RTX 4090", "price": 1599.00, "vram_gb": 24, "description": "Ultra-performance for AI and 4K gaming."},
+      {"sku": "NVIDIA GeForce RTX 4080 Super", "price": 999.00, "vram_gb": 16, "description": "Premium 4K performance with high efficiency."},
+      {"sku": "AMD Radeon RX 7900 XTX", "price": 929.00, "vram_gb": 24, "description": "Massive VRAM for large dataset orchestration."}
+    ]
+  },
+  {
+    "category": "RAM",
+    "items": [
+      {"sku": "64GB DDR5-6000 CL30", "price": 210.00, "capacity_gb": 64, "description": "64GB ultra-fast dual-channel memory kit."},
+      {"sku": "32GB DDR5-6400 CL32", "price": 125.00, "capacity_gb": 32, "description": "32GB high-frequency performance memory."}
+    ]
+  },
+  {
+    "category": "Storage",
+    "items": [
+      {"sku": "2TB NVMe PCIe 5.0 SSD", "price": 280.00, "description": "Extreme PCIe 5.0 speeds for rapid I/O."},
+      {"sku": "4TB NVMe PCIe 4.0 SSD", "price": 240.00, "description": "High-capacity storage for local datasets."}
+    ]
+  }
+]

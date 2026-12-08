@@ -1,0 +1,8 @@
+{
+  "name": "Buddy Sensei",
+  "description": "Aetherium protocol monitor, gaming coach dashboard, and neural tracking terminal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

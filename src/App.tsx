@@ -1,0 +1,1949 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Shield, Activity, Database, Zap, AlertTriangle, Search,
+  RefreshCw, Cpu, Link, ExternalLink, Box,
+  BrainCircuit, Waves, HardDrive,
+  LayoutDashboard,
+  Plus, Monitor, LogOut, Lock, Globe, Settings,
+  ChevronLeft, ChevronRight, Sun, Moon,
+  TrendingUp, Crown, Sparkles, Flame, Check, Users,
+  PanelLeftClose, PanelLeftOpen, Menu, X,
+  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  AreaChart, Area, XAxis, YAxis, CartesianGrid, 
+  Tooltip, ResponsiveContainer
+} from 'recharts';
+import { onAuthStateChanged, User as FirebaseUser, signOut } from 'firebase/auth';
+import { 
+  collection, 
+  query, 
+  where, 
+  onSnapshot, 
+  doc, 
+  setDoc, 
+  serverTimestamp,
+  Unsubscribe 
+} from 'firebase/firestore';
+import { auth, db, configureAuthPersistence, clearRememberedCredentials } from './lib/firebase';
+import { setCachedDriveToken, getCachedDriveToken } from './lib/googleDrive';
+import { AuthScreen } from './components/AuthScreen';
+import { CylinderCatalogue } from './components/CylinderCatalogue';
+import { SettingsModal } from './components/SettingsModal';
+import { GoogleDriveTab } from './components/GoogleDriveTab';
+import { CreateTaskModal } from './components/CreateTaskModal';
+import { AnomalyModal } from './components/AnomalyModal';
+import { SenseiPassModal } from './components/SenseiPassModal';
+import { RigOptimizerTab } from './components/RigOptimizerTab';
+import { ClientBaseTab } from './components/ClientBaseTab';
+import { AutomatedDriveExportModal } from './components/AutomatedDriveExportModal';
+import { LandingTab } from './components/LandingTab';
+import { ChatTab } from './components/ChatTab';
+import { GameLibraryTab } from './components/GameLibraryTab';
+import { GuidesTab } from './components/GuidesTab';
+import { RecommendationsTab } from './components/RecommendationsTab';
+import { ClinicTab } from './components/ClinicTab';
+import { InvitesTab } from './components/InvitesTab';
+import { LockerRoomTab } from './components/LockerRoomTab';
+import { CrossPostStudioTab } from './components/CrossPostStudioTab';
+import { VerificationTestsTab } from './components/VerificationTestsTab';
+import { TheSceneTab } from './components/TheSceneTab';
+import { 
+  AppSettings, 
+  ThemeOption,
+  DEFAULT_SETTINGS, 
+  Tab, 
+  Entity, 
+  ClinicMarker, 
+  TrainingTask, 
+  AnomalyItem, 
+  AppUser, 
+  UserSubscriptionTier,
+  AutomatedDriveExportConfig,
+  DEFAULT_AUTOMATED_EXPORT_CONFIG,
+  DriveExportLogItem
+} from './types';
+import {
+  executeTaskDriveExport,
+  getFrequencyIntervalMs
+} from './lib/taskExportUtils';
+
+// --- Mock Data ---
+const DEFAULT_TASKS: TrainingTask[] = [
+  { id: "t1_default", title: "RPM Management", priority: "High", game: "Forza Horizon 4", progress: 65, timeSpent: 120 },
+  { id: "t2_default", title: "Stealth Architecture", priority: "Medium", game: "Dishonored", progress: 40, timeSpent: 85 },
+  { id: "t3_default", title: "Economic Optimization", priority: "Low", game: "KCD", progress: 95, timeSpent: 45 }
+];
+
+const DEFAULT_CLINIC_MARKERS: ClinicMarker[] = [
+  { id: "m1_default", type: "Precision Weave", timestamp: "04:22", confidence: 0.98, description: "Frame-perfect input synchronization detected." },
+  { id: "m2_default", type: "Gap Jump", timestamp: "12:15", confidence: 0.85, description: "Midtown right-side bypass executed successfully." },
+  { id: "m3_default", type: "Lore Extraction", timestamp: "01:05", confidence: 1.0, description: "Hidden text fragment decoded successfully." }
+];
+
+const DEFAULT_META_ENTITIES: Entity[] = [
+  { id: "e1_default", title: "Psylocke", type: "Hero", description: "High-mobility assassin. Hexakill threshold: 92%.", status: "Synced", meta: "Marvel Rivals" },
+  { id: "e2_default", title: "The Void Engine", type: "Technology", description: "A core drive using negative-mass fluctuations for FTL.", status: "Synced", meta: "Aetherium" },
+  { id: "e3_default", title: "Bari Barrier", type: "Tactic", description: "Defensive perimeter setup with 99.8% energy integrity.", status: "Pending", meta: "Aetherium" }
+];
+
+const MOCK_METRICS = Array.from({ length: 20 }, (_, i) => ({
+  time: `${i}:00`,
+  stability: 85 + Math.random() * 15,
+  throughput: 300 + Math.random() * 100, // 400Mbps fiber target
+  latency: 3 + Math.random() * 2, // 4ms latency target
+}));
+
+const iconMap: Record<string, React.ElementType> = {
+  Zap,
+  Activity,
+  BrainCircuit,
+  Box,
+};
+
+// --- Components ---
+
+const CyberPanel = ({ children, title, icon: Icon, className = "" }: { children: React.ReactNode, title?: string, icon?: React.ElementType, className?: string }) => (
+  <div className="relative group h-full">
+    <div className="relative bg-slate-950/80 backdrop-blur-xl border border-slate-800/80 group-hover:border-cyan-500/35 rounded-2xl overflow-hidden shadow-lg transition-colors duration-200 h-full flex flex-col">
+      {/* Header Bar */}
+      {title && (
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/60 bg-slate-900/50">
+          <div className="flex items-center gap-2 min-w-0">
+            {Icon && <Icon size={15} className="text-cyan-400 shrink-0" />}
+            <span className="text-[11px] font-mono font-medium uppercase tracking-[0.14em] text-slate-400 truncate">{title}</span>
+          </div>
+          <div className="flex gap-1.5 shrink-0">
+            <div className="w-1.5 h-1.5 rounded-full bg-slate-700/80" />
+            <div className="w-1.5 h-1.5 rounded-full bg-slate-700/80" />
+          </div>
+        </div>
+      )}
+      <div className={`flex-1 ${className}`}>
+        {children}
+      </div>
+    </div>
+  </div>
+);
+
+interface NavItemProps {
+  active: boolean;
+  icon: React.ElementType;
+  label: string;
+  onClick: () => void;
+  collapsed?: boolean;
+  badgeCount?: number;
+  badgeColor?: 'red' | 'cyan' | 'amber' | 'emerald';
+}
+
+const NavItem = ({ active, icon: Icon, label, onClick, collapsed, badgeCount, badgeColor = 'cyan' }: NavItemProps) => {
+  const badgeColorStyles = {
+    red: 'bg-red-500 text-white shadow-[0_0_8px_rgba(239,68,68,0.6)]',
+    cyan: 'bg-cyan-500 text-slate-950 font-black shadow-[0_0_8px_rgba(34,211,238,0.6)]',
+    amber: 'bg-amber-500 text-slate-950 font-black shadow-[0_0_8px_rgba(245,158,11,0.6)]',
+    emerald: 'bg-emerald-500 text-slate-950 font-black shadow-[0_0_8px_rgba(16,185,129,0.6)]',
+  }[badgeColor];
+
+  return (
+    <button
+      onClick={onClick}
+      className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all relative group cursor-pointer ${
+        active ? 'text-cyan-400 bg-cyan-500/10 shadow-sm shadow-cyan-500/10' : 'text-slate-500 hover:text-slate-200 hover:bg-slate-900/60'
+      } ${collapsed ? 'justify-center px-2 py-3' : ''}`}
+    >
+      <div className="relative shrink-0">
+        <Icon size={18} className={`transition-transform ${active ? 'text-cyan-400 scale-105' : 'text-slate-500 group-hover:text-cyan-400 group-hover:scale-105'}`} />
+        {collapsed && typeof badgeCount === 'number' && badgeCount > 0 && (
+          <span className={`absolute -top-1.5 -right-1.5 min-w-[15px] h-[15px] px-1 text-[9px] font-mono rounded-full flex items-center justify-center font-black leading-none ${badgeColorStyles}`}>
+            {badgeCount > 99 ? '99+' : badgeCount}
+          </span>
+        )}
+      </div>
+
+      {!collapsed ? (
+        <div className="flex-1 flex items-center justify-between min-w-0">
+          <span className="text-xs font-mono uppercase tracking-widest leading-none truncate">{label}</span>
+          {typeof badgeCount === 'number' && badgeCount > 0 && (
+            <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase leading-none ${badgeColorStyles}`}>
+              {badgeCount > 99 ? '99+' : badgeCount}
+            </span>
+          )}
+        </div>
+      ) : (
+        <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-cyan-500/30 text-cyan-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl shadow-cyan-950/50 opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md flex items-center gap-2">
+          <span>{label}</span>
+          {typeof badgeCount === 'number' && badgeCount > 0 && (
+            <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded-full font-black ${badgeColorStyles}`}>
+              {badgeCount}
+            </span>
+          )}
+        </div>
+      )}
+      {active && (
+        <motion.div
+          layoutId="nav-active"
+          className="absolute left-0 w-1 h-1/2 bg-cyan-500 rounded-r-full shadow-[0_0_8px_rgba(34,211,238,0.8)]"
+        />
+      )}
+    </button>
+  );
+};
+
+const StatusBadge = ({ status }: { status: string }) => {
+  const styles = {
+    Synced: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+    Pending: "bg-amber-500/10 text-amber-400 border-amber-500/20",
+    Processing: "bg-cyan-500/10 text-cyan-400 border-cyan-500/20 animate-pulse",
+  }[status] || "bg-slate-500/10 text-slate-400 border-slate-500/20";
+
+  return (
+    <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${styles}`}>
+      {status.toUpperCase()}
+    </span>
+  );
+};
+
+const App = () => {
+  const [activeTab, setActiveTab] = useState<Tab>('landing');
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('buddy_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+
+  // Sync sidebar collapse state to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('buddy_sidebar_collapsed', String(isSidebarCollapsed));
+    } catch {
+      // ignore
+    }
+  }, [isSidebarCollapsed]);
+
+  // Global keyboard shortcut (Ctrl+B or Cmd+B) to toggle collapsible sidebar
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setIsSidebarCollapsed(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+  const [user, setUser] = useState<FirebaseUser | AppUser | null>(() => {
+    try {
+      const savedLocal = localStorage.getItem('buddy_local_pilot_session') || sessionStorage.getItem('buddy_local_pilot_session');
+      if (savedLocal) {
+        return JSON.parse(savedLocal);
+      }
+    } catch (e) {
+      console.warn("Could not parse local pilot session:", e);
+    }
+    return null;
+  });
+  const [authLoading, setAuthLoading] = useState(true);
+  const [entities, setEntities] = useState<Entity[]>(DEFAULT_META_ENTITIES);
+  const [clinicMarkers, setClinicMarkers] = useState<ClinicMarker[]>(DEFAULT_CLINIC_MARKERS);
+  const [tasks, setTasks] = useState<TrainingTask[]>(DEFAULT_TASKS);
+  
+  // Training Tasks Sorting States
+  // App Settings State & Modal State
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => {
+    const saved = localStorage.getItem('buddy_app_settings');
+    if (saved) {
+      try {
+        return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+      } catch (e) {
+        console.warn("Failed to parse local app settings:", e);
+      }
+    }
+    return DEFAULT_SETTINGS;
+  });
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    // Configure Firebase Auth persistence according to stored settings
+    configureAuthPersistence(appSettings.persistentAuth);
+  }, [appSettings.persistentAuth]);
+
+  useEffect(() => {
+    document.body.setAttribute('data-theme', appSettings.theme);
+    if (appSettings.uiScale === 'compact') {
+      document.documentElement.style.fontSize = '14px';
+    } else if (appSettings.uiScale === 'large') {
+      document.documentElement.style.fontSize = '18px';
+    } else {
+      document.documentElement.style.fontSize = '16px';
+    }
+  }, [appSettings.theme, appSettings.uiScale]);
+  
+  // Custom Dynamic Metrics States
+  const [senseiMetrics, setSenseiMetrics] = useState<{ time: string; stability: number; throughput: number; latency: number; }[]>(MOCK_METRICS);
+  const [neuralMatrix, setNeuralMatrix] = useState<{ label: string; val: string; change: string; icon: string; }[]>([
+    { label: "Precision Weaves", val: "14", change: "+2", icon: "Zap" },
+    { label: "Forza peak", val: "313 km/h", change: "Record", icon: "Activity" },
+    { label: "Psylocke Hexas", val: "3", change: "+1", icon: "BrainCircuit" },
+    { label: "KCD world-states", val: "12", change: "Stable", icon: "Box" }
+  ]);
+  // Anomalies state & Modal states
+  const [anomalies, setAnomalies] = useState<AnomalyItem[]>([
+    {
+      id: 'anom-1',
+      title: 'Frame Drop Spikes in GPU Pipeline 2',
+      severity: 'Critical',
+      subsystem: 'Graphics Processing Unit (DirectX 12)',
+      timestamp: '10:42:15 UTC',
+      resolved: false,
+      logTrace: 'ERR_GPU_HANG: D3D12_DEVICE_REMOVED_REASON_HUNG at Frame 14,208. Render thread latency exceeded 120ms threshold.',
+      remediationStep: 'Re-initialize shader cache pipeline and balance draw call dispatch queues.',
+    },
+    {
+      id: 'anom-2',
+      title: 'Input Packet Desynchronization',
+      severity: 'Warning',
+      subsystem: 'Netcode & Interpolation Buffer',
+      timestamp: '10:38:00 UTC',
+      resolved: false,
+      logTrace: 'NET_WARN: Packet drop rate spike 4.8%. Jitter buffer adjusted +12ms. Server tick synchronization drift detected.',
+      remediationStep: 'Force UDP packet re-route through lowest-latency regional relay node.',
+    },
+    {
+      id: 'anom-3',
+      title: 'Audio Buffer Overrun in Spatial Engine',
+      severity: 'Info',
+      subsystem: 'Spatial Audio Matrix',
+      timestamp: '09:15:30 UTC',
+      resolved: true,
+      logTrace: 'AUD_INFO: HRTF spatial processing latency normalized after clearing buffer allocation overflow.',
+      remediationStep: 'Automated buffer flush completed successfully.',
+    },
+  ]);
+  const [selectedAnomaly, setSelectedAnomaly] = useState<AnomalyItem | null>(null);
+  const [isAnomalyModalOpen, setIsAnomalyModalOpen] = useState(false);
+  const [isCreateTaskModalOpen, setIsCreateTaskModalOpen] = useState(false);
+
+  const unresolvedAnomaliesCount = useMemo(() => {
+    return anomalies.filter(a => !a.resolved).length;
+  }, [anomalies]);
+
+  const activeTasksCount = useMemo(() => {
+    return tasks.filter(t => t.progress < 100).length;
+  }, [tasks]);
+
+  // Monetization & Subscription Pass states
+  const [isSenseiPassOpen, setIsSenseiPassOpen] = useState(false);
+  const [userTier, setUserTier] = useState<UserSubscriptionTier>(() => {
+    try {
+      const saved = localStorage.getItem('buddy_local_pilot_session');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.tier) return parsed.tier;
+      }
+    } catch {
+      // ignore
+    }
+    return 'recruit';
+  });
+  const [neuralCredits, setNeuralCredits] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('buddy_local_pilot_session');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.neuralCredits !== undefined) return parsed.neuralCredits;
+      }
+    } catch {
+      // ignore
+    }
+    return 5;
+  });
+  const [realClientCount, setRealClientCount] = useState<number>(0);
+  const [proToast, setProToast] = useState<string | null>(null);
+
+  const showProNotification = (msg: string) => {
+    setProToast(msg);
+    setTimeout(() => setProToast(null), 3500);
+  };
+
+  // Automated Google Drive CSV Export States (Pro / Syndicate Exclusive)
+  const [isAutomatedExportModalOpen, setIsAutomatedExportModalOpen] = useState(false);
+  const [automatedExportConfig, setAutomatedExportConfig] = useState<AutomatedDriveExportConfig>(() => {
+    try {
+      const saved = localStorage.getItem('sensei_drive_export_config');
+      return saved ? JSON.parse(saved) : DEFAULT_AUTOMATED_EXPORT_CONFIG;
+    } catch {
+      return DEFAULT_AUTOMATED_EXPORT_CONFIG;
+    }
+  });
+  const [exportHistory, setExportHistory] = useState<DriveExportLogItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('sensei_drive_export_history');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const handleUpdateExportConfig = (updated: AutomatedDriveExportConfig) => {
+    setAutomatedExportConfig(updated);
+    try {
+      localStorage.setItem('sensei_drive_export_config', JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAddExportHistoryItem = (item: DriveExportLogItem) => {
+    setExportHistory(prev => {
+      const updated = [item, ...prev].slice(0, 50);
+      try {
+        localStorage.setItem('sensei_drive_export_history', JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+  };
+
+  const handleClearExportHistory = () => {
+    setExportHistory([]);
+    try {
+      localStorage.removeItem('sensei_drive_export_history');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleTriggerAutomatedExportNow = async () => {
+    if (userTier === 'recruit') {
+      setIsSenseiPassOpen(true);
+      return;
+    }
+    const token = getCachedDriveToken();
+    const res = await executeTaskDriveExport(tasks, automatedExportConfig, token, 'manual_test');
+    handleAddExportHistoryItem(res.logItem);
+    if (res.success) {
+      handleUpdateExportConfig({
+        ...automatedExportConfig,
+        lastExportAt: res.logItem.timestamp,
+        lastExportStatus: 'success',
+        lastExportFileName: res.logItem.fileName,
+        lastExportFileId: res.logItem.fileId,
+        lastExportWebViewLink: res.logItem.webViewLink,
+        totalExportRuns: (automatedExportConfig.totalExportRuns || 0) + 1
+      });
+      showProNotification(`Automated export "${res.logItem.fileName}" uploaded to Google Drive!`);
+    } else {
+      handleUpdateExportConfig({
+        ...automatedExportConfig,
+        lastExportStatus: 'failed'
+      });
+      showProNotification(res.error || "Export failed. Please check Google Drive connection.");
+    }
+  };
+
+  // Background timer for Automated Google Drive CSV Exports (Pro / Syndicate only)
+  useEffect(() => {
+    const isEligibleTier = userTier === 'pro' || userTier === 'syndicate';
+    if (!isEligibleTier || !automatedExportConfig.enabled) {
+      return;
+    }
+
+    const checkAndRunExport = async () => {
+      const intervalMs = getFrequencyIntervalMs(automatedExportConfig.frequency);
+      const lastExportMs = automatedExportConfig.lastExportAt 
+        ? new Date(automatedExportConfig.lastExportAt).getTime() 
+        : 0;
+      const now = Date.now();
+
+      if (now - lastExportMs >= intervalMs) {
+        console.log("[AutomatedDriveExport] Scheduled export interval triggered. Running export...");
+        const token = getCachedDriveToken();
+        const res = await executeTaskDriveExport(tasks, automatedExportConfig, token, 'automated_schedule');
+        handleAddExportHistoryItem(res.logItem);
+
+        if (res.success) {
+          handleUpdateExportConfig({
+            ...automatedExportConfig,
+            lastExportAt: res.logItem.timestamp,
+            lastExportStatus: 'success',
+            lastExportFileName: res.logItem.fileName,
+            lastExportFileId: res.logItem.fileId,
+            lastExportWebViewLink: res.logItem.webViewLink,
+            totalExportRuns: (automatedExportConfig.totalExportRuns || 0) + 1
+          });
+          showProNotification(`[Automated Drive Sync] Uploaded progress snapshot to Google Drive ("${res.logItem.fileName}").`);
+        } else {
+          handleUpdateExportConfig({
+            ...automatedExportConfig,
+            lastExportStatus: 'failed'
+          });
+          if (res.logItem.status === 'auth_required') {
+            showProNotification(`[Automated Drive Sync] Google Drive connection required for scheduled exports.`);
+          }
+        }
+      }
+    };
+
+    const timer = setInterval(checkAndRunExport, 30000);
+    return () => clearInterval(timer);
+  }, [userTier, automatedExportConfig, tasks]);
+
+  const handleAutoRemediateAnomalies = () => {
+    if (userTier === 'recruit') {
+      setIsSenseiPassOpen(true);
+      return;
+    }
+    setAnomalies(prev => prev.map(a => ({ ...a, resolved: true })));
+    showProNotification("Sensei Pro Auto-Remediation: All active anomalies resolved via AI script!");
+  };
+
+  const handleResolveAnomaly = (id: string) => {
+    setAnomalies(prev =>
+      prev.map(a => (a.id === id ? { ...a, resolved: true } : a))
+    );
+  };
+
+  const handleCreateTaskFromModal = async (taskData: Omit<TrainingTask, 'id'>) => {
+    if (!user) return;
+    const taskId = 't_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+    const newTask = {
+      id: taskId,
+      userId: user.uid,
+      title: taskData.title,
+      priority: taskData.priority,
+      game: taskData.game,
+      progress: taskData.progress,
+      timeSpent: taskData.timeSpent || 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+
+    try {
+      await setDoc(doc(db, 'tasks', taskId), newTask);
+      setTasks(prev => {
+        const filtered = prev.filter(t => t.id !== taskId);
+        return [...filtered, newTask as TrainingTask];
+      });
+    } catch (e) {
+      console.error("Error creating task:", e);
+      setTasks(prev => {
+        const filtered = prev.filter(t => t.id !== taskId);
+        return [...filtered, { ...taskData, id: taskId }];
+      });
+    }
+  };
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      if (currentUser) {
+        setUser(currentUser);
+        localStorage.removeItem('buddy_local_pilot_session');
+        sessionStorage.removeItem('buddy_local_pilot_session');
+      } else {
+        const savedLocal = localStorage.getItem('buddy_local_pilot_session') || sessionStorage.getItem('buddy_local_pilot_session');
+        if (savedLocal) {
+          try {
+            setUser(JSON.parse(savedLocal));
+          } catch {
+            setUser(null);
+          }
+        } else {
+          setUser(null);
+        }
+      }
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const currentUserId = user?.uid;
+
+  // Real-time Firestore synchronizers (deduplicated onSnapshot subscriptions)
+  useEffect(() => {
+    if (!currentUserId) return;
+
+    // Sandbox / local demo users retain rich initial local state without cloud calls
+    if (currentUserId.startsWith('sandbox_') || currentUserId.startsWith('local_')) {
+      return;
+    }
+
+    const unsubs: Unsubscribe[] = [];
+
+    // 1. Subscribe to Tasks collection (realtime, deduplicated)
+    try {
+      const tasksQuery = query(collection(db, 'tasks'), where('userId', '==', currentUserId));
+      const unsubTasks = onSnapshot(
+        tasksQuery, 
+        (snapshot) => {
+          if (!snapshot.empty) {
+            const fetchedTasks = snapshot.docs.map(docSnap => {
+              const data = docSnap.data();
+              return {
+                id: docSnap.id,
+                title: data.title || '',
+                priority: data.priority || 'Medium',
+                game: data.game || '',
+                progress: typeof data.progress === 'number' ? data.progress : 0,
+                timeSpent: typeof data.timeSpent === 'number' ? data.timeSpent : 0
+              } as TrainingTask;
+            });
+            const taskMap = new Map<string, TrainingTask>();
+            fetchedTasks.forEach(t => taskMap.set(t.id, t));
+            setTasks(Array.from(taskMap.values()));
+          }
+        }, 
+        (err) => {
+          console.warn("Tasks sync notification:", err.message);
+        }
+      );
+      unsubs.push(unsubTasks);
+    } catch (e) {
+      console.warn("Could not attach tasks listener:", e);
+    }
+
+    // 2. Subscribe to Clinic Markers collection (realtime, deduplicated)
+    try {
+      const markersQuery = query(collection(db, 'clinicMarkers'), where('userId', '==', currentUserId));
+      const unsubMarkers = onSnapshot(
+        markersQuery,
+        (snapshot) => {
+          if (!snapshot.empty) {
+            const fetchedMarkers = snapshot.docs.map(docSnap => {
+              const data = docSnap.data();
+              return {
+                id: docSnap.id,
+                type: data.type || '',
+                timestamp: data.timestamp || '',
+                confidence: typeof data.confidence === 'number' ? data.confidence : 0,
+                description: data.description || ''
+              } as ClinicMarker;
+            });
+            const markerMap = new Map<string, ClinicMarker>();
+            fetchedMarkers.forEach(m => markerMap.set(m.id, m));
+            setClinicMarkers(Array.from(markerMap.values()));
+          }
+        },
+        (err) => {
+          console.warn("Clinic markers sync notification:", err.message);
+        }
+      );
+      unsubs.push(unsubMarkers);
+    } catch (e) {
+      console.warn("Could not attach clinic markers listener:", e);
+    }
+
+    // 3. Subscribe to Meta Entities collection (realtime, deduplicated)
+    try {
+      const entitiesQuery = query(collection(db, 'metaEntities'), where('userId', '==', currentUserId));
+      const unsubEntities = onSnapshot(
+        entitiesQuery,
+        (snapshot) => {
+          if (!snapshot.empty) {
+            const fetchedEntities = snapshot.docs.map(docSnap => {
+              const data = docSnap.data();
+              return {
+                id: docSnap.id,
+                title: data.title || '',
+                type: data.type || '',
+                description: data.description || '',
+                status: data.status || 'Synced',
+                meta: data.meta || ''
+              } as Entity;
+            });
+            const entityMap = new Map<string, Entity>();
+            fetchedEntities.forEach(e => entityMap.set(e.id, e));
+            setEntities(Array.from(entityMap.values()));
+          }
+        },
+        (err) => {
+          console.warn("Meta entities sync notification:", err.message);
+        }
+      );
+      unsubs.push(unsubEntities);
+    } catch (e) {
+      console.warn("Could not attach meta entities listener:", e);
+    }
+
+    // 4. Subscribe to User Profile & Preferences doc (realtime, deduplicated)
+    try {
+      const unsubUserDoc = onSnapshot(
+        doc(db, 'users', currentUserId),
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data();
+            if (data?.preferences) {
+              const userPrefs = data.preferences as AppSettings;
+              setAppSettings(userPrefs);
+              try {
+                localStorage.setItem('buddy_app_settings', JSON.stringify(userPrefs));
+                document.body.setAttribute('data-theme', userPrefs.theme);
+              } catch {
+                // Ignore storage errors
+              }
+            }
+            if (data?.tier) {
+              setUserTier(data.tier as UserSubscriptionTier);
+            }
+            if (data?.neuralCredits !== undefined) {
+              setNeuralCredits(data.neuralCredits);
+            }
+          }
+        },
+        (err) => {
+          console.warn("User profile sync notification:", err.message);
+        }
+      );
+      unsubs.push(unsubUserDoc);
+    } catch (e) {
+      console.warn("Could not attach user document listener:", e);
+    }
+
+    // 5. Subscribe to Clients collection (realtime count, deduplicated, real clients only)
+    try {
+      const LEGACY_DEMO_EMAILS = new Set([
+        'm.vance@valkyrie-esports.gg',
+        'elena.rostova@syndicate-gaming.eu',
+        'sora.t@tokyo-esports.jp',
+        'aria.l@apexsims.io',
+        'tariq.m@kcd-mastery.org',
+        'devon.chen@cybercore.net',
+        'kai.becker@berlingamers.de',
+        'liam.oc@gmail.com'
+      ]);
+      const clientsQuery = query(collection(db, 'clients'), where('userId', '==', currentUserId));
+      const unsubClients = onSnapshot(
+        clientsQuery,
+        (snapshot) => {
+          const realDocs = snapshot.docs.filter(docSnap => {
+            const d = docSnap.data();
+            return !(d.email && LEGACY_DEMO_EMAILS.has(String(d.email).toLowerCase()));
+          });
+          setRealClientCount(realDocs.length);
+        },
+        (err) => {
+          console.warn("Clients count sync notice:", err.message);
+        }
+      );
+      unsubs.push(unsubClients);
+    } catch (e) {
+      console.warn("Could not attach clients count listener:", e);
+    }
+
+    // Initial fetch of Sensei metrics without hammering Firebase
+    const fetchApiMetrics = async () => {
+      try {
+        const metricsResponse = await fetch('/api/metrics');
+        if (metricsResponse.ok) {
+          const metricsResData = await metricsResponse.json();
+          if (metricsResData.senseiMetrics) {
+            setSenseiMetrics(metricsResData.senseiMetrics);
+          }
+          if (metricsResData.neuralMatrix) {
+            setNeuralMatrix(metricsResData.neuralMatrix);
+          }
+        }
+      } catch (apiError) {
+        console.warn("Unable to fetch real-time metrics from /api/metrics:", apiError);
+      }
+
+      // Also fetch live client count from server telemetry
+      try {
+        const clientsCountRes = await fetch('/api/clients/count');
+        if (clientsCountRes.ok) {
+          const countData = await clientsCountRes.json();
+          if (typeof countData.count === 'number') {
+            setRealClientCount(prev => (prev === 0 ? countData.count : prev));
+          }
+        }
+      } catch (err) {
+        console.warn("Unable to fetch client count from /api/clients/count:", err);
+      }
+    };
+    fetchApiMetrics();
+
+    return () => {
+      unsubs.forEach(unsub => unsub());
+    };
+  }, [currentUserId]);
+
+  const handleSignOut = async () => {
+    try {
+      setCachedDriveToken(null);
+      localStorage.removeItem('buddy_local_pilot_session');
+      sessionStorage.removeItem('buddy_local_pilot_session');
+      if (!appSettings.rememberCredentials) {
+        clearRememberedCredentials();
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    setUser(null);
+    try {
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
+    } catch (e) {
+      console.warn("Sign out notice:", e);
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-400 flex flex-col items-center justify-center font-mono text-[10px] uppercase tracking-[0.2em] gap-4">
+        <RefreshCw size={24} className="animate-spin text-cyan-400" />
+        Stabilizing Neural Uplink...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen 
+        onAuthSuccess={() => {}} 
+        onLocalAuthSuccess={(localUser) => setUser(localUser)} 
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-200 selection:bg-cyan-500/30 font-sans overflow-hidden flex">
+      {/* Visual background layers */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+        <div className="absolute top-0 left-0 w-full h-[460px] bg-gradient-to-b from-cyan-900/10 via-violet-950/5 to-transparent" />
+        {/* Theme-aware subtle grid */}
+        <div className="absolute inset-0 theme-grid-backdrop" />
+      </div>
+
+      {/* Sidebar navigation (Desktop) */}
+      <aside 
+        id="app-collapsible-sidebar"
+        className={`hidden md:flex ${isSidebarCollapsed ? 'w-20 px-3 py-5' : 'w-72 p-5'} transition-all duration-300 ease-in-out border-r border-slate-900/80 bg-slate-950/70 backdrop-blur-3xl flex-col relative z-50 shrink-0 h-screen sticky top-0 select-none shadow-2xl`}
+      >
+        {/* Toggle Collapse Button on Edge */}
+        <button
+          id="btn-toggle-sidebar"
+          onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+          className="absolute top-12 -right-3.5 w-7 h-7 rounded-full bg-slate-900 border border-slate-700/80 hover:border-cyan-400 text-slate-400 hover:text-cyan-300 flex items-center justify-center transition-all cursor-pointer shadow-xl z-50 group hover:shadow-cyan-500/20 hover:scale-110"
+          title={isSidebarCollapsed ? "Expand Sidebar (Ctrl+B)" : "Collapse Sidebar (Ctrl+B)"}
+        >
+          {isSidebarCollapsed ? (
+            <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform" />
+          ) : (
+            <ChevronLeft size={14} className="group-hover:-translate-x-0.5 transition-transform" />
+          )}
+        </button>
+
+        {/* Sidebar Header: Logo, Title, and Collapse Icon */}
+        <div className={`flex items-center gap-3 mb-6 ${isSidebarCollapsed ? 'justify-center px-0' : 'px-2'}`}>
+          <button
+            type="button"
+            onClick={() => isSidebarCollapsed && setIsSidebarCollapsed(false)}
+            className={`w-10 h-10 shrink-0 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center p-0.5 shadow-lg shadow-cyan-500/20 ${
+              isSidebarCollapsed ? 'cursor-pointer hover:scale-105 transition-transform' : ''
+            }`}
+            title={isSidebarCollapsed ? "Click to Expand Sidebar" : "Buddy_Sensei Protocol"}
+          >
+            <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
+              <BrainCircuit size={20} className="text-cyan-400" />
+            </div>
+          </button>
+          {!isSidebarCollapsed && (
+            <motion.div
+              initial={{ opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -8 }}
+              className="min-w-0 flex-1 flex items-center justify-between"
+            >
+              <div>
+                <h1 className="text-sm font-black italic tracking-tighter uppercase text-white leading-none truncate">Buddy_Sensei</h1>
+                <p className="text-[10px] font-mono text-cyan-500/80 mt-1 uppercase tracking-widest leading-none truncate">Aetherium Protocol</p>
+              </div>
+              <button
+                id="btn-sidebar-header-collapse"
+                type="button"
+                onClick={() => setIsSidebarCollapsed(true)}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-cyan-400 hover:bg-slate-900 transition-colors cursor-pointer"
+                title="Collapse Sidebar (Ctrl+B)"
+              >
+                <PanelLeftClose size={16} />
+              </button>
+            </motion.div>
+          )}
+        </div>
+
+        {/* Scrollable Navigation List */}
+        <nav className="flex-1 space-y-1 overflow-y-auto overflow-x-hidden pr-0.5 custom-scrollbar">
+          <NavItem active={activeTab === 'landing'} icon={Sparkles} label="Overview" onClick={() => setActiveTab('landing')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'dashboard'} icon={LayoutDashboard} label="Dashboard" onClick={() => setActiveTab('dashboard')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'chat'} icon={Bot} label="AI Coach" onClick={() => setActiveTab('chat')} collapsed={isSidebarCollapsed} badgeColor="cyan" />
+          <NavItem active={activeTab === 'library'} icon={Gamepad2} label="Game Tracker" onClick={() => setActiveTab('library')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'clinic'} icon={Monitor} label="The Clinic" onClick={() => setActiveTab('clinic')} collapsed={isSidebarCollapsed} badgeCount={1} badgeColor="red" />
+          <NavItem active={activeTab === 'guides'} icon={BookOpen} label="Guides & Tips" onClick={() => setActiveTab('guides')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'recommendations'} icon={Sparkles} label="Recommendations" onClick={() => setActiveTab('recommendations')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => setActiveTab('invites')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => setActiveTab('locker')} collapsed={isSidebarCollapsed} badgeCount={activeTasksCount} badgeColor="cyan" />
+          <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => setActiveTab('scene')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => setActiveTab('crosspost')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => setActiveTab('tests')} collapsed={isSidebarCollapsed} badgeCount={33} badgeColor="emerald" />
+          <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => setActiveTab('clientbase')} collapsed={isSidebarCollapsed} badgeCount={realClientCount} badgeColor="cyan" />
+          <NavItem active={activeTab === 'rig'} icon={Cpu} label="Rig Optimizer" onClick={() => setActiveTab('rig')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'drive'} icon={HardDrive} label="Google Drive" onClick={() => setActiveTab('drive')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'registry'} icon={Database} label="The Meta" onClick={() => setActiveTab('registry')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'catalogue'} icon={Box} label="3D Catalogue" onClick={() => setActiveTab('catalogue')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'pricing'} icon={Crown} label="Sensei Pass" onClick={() => setActiveTab('pricing')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'anomalies'} icon={AlertTriangle} label="Anomalies" onClick={() => setActiveTab('anomalies')} collapsed={isSidebarCollapsed} badgeCount={unresolvedAnomaliesCount} badgeColor="red" />
+          <NavItem active={isSettingsOpen} icon={Settings} label="Settings" onClick={() => setIsSettingsOpen(true)} collapsed={isSidebarCollapsed} />
+        </nav>
+
+        {/* Bottom Sidebar Footer */}
+        <div className="mt-auto pt-4 border-t border-slate-900/60 shrink-0">
+          {!isSidebarCollapsed && userTier === 'recruit' && (
+            <div className="mb-3 p-3 rounded-2xl bg-gradient-to-br from-cyan-950/40 via-slate-900 to-violet-950/40 border border-cyan-500/30 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                  <Crown size={12} />
+                  <span>Sensei Pro</span>
+                </span>
+                <span className="text-[9px] font-mono text-emerald-400">$9.99/mo</span>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-tight">
+                Unlock automated Google Drive sync and AI precision VOD metrics.
+              </p>
+              <button
+                onClick={() => setIsSenseiPassOpen(true)}
+                className="w-full py-1.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 text-[10px] font-mono uppercase font-black tracking-wider rounded-lg transition-all cursor-pointer shadow-md shadow-cyan-500/15"
+              >
+                Upgrade to Pro
+              </button>
+            </div>
+          )}
+
+          {!isSidebarCollapsed && userTier !== 'recruit' && (
+            <div className="mb-3 p-3 rounded-2xl bg-slate-900/50 border border-cyan-500/30 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Crown size={14} className="text-cyan-400" />
+                <div className="text-[10px] font-mono">
+                  <div className="text-white font-bold">{userTier.toUpperCase()} PASS</div>
+                  <div className="text-slate-400">{neuralCredits} Credits Balance</div>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsSenseiPassOpen(true)}
+                className="text-[9px] font-mono text-cyan-400 hover:text-cyan-300 uppercase underline cursor-pointer"
+              >
+                Manage
+              </button>
+            </div>
+          )}
+
+          {isSidebarCollapsed && (
+            <div className="flex flex-col items-center gap-2 mb-3">
+              <button
+                type="button"
+                onClick={() => setIsSenseiPassOpen(true)}
+                className={`p-2.5 rounded-xl border transition-all cursor-pointer relative group ${
+                  userTier === 'recruit'
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
+                    : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-400 hover:bg-cyan-500/20'
+                }`}
+              >
+                <Crown size={16} />
+                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-cyan-500/30 text-cyan-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl shadow-cyan-950/50 opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
+                  {userTier.toUpperCase()} ({neuralCredits} CR)
+                </div>
+              </button>
+            </div>
+          )}
+
+          {!isSidebarCollapsed ? (
+            <>
+              <CyberPanel className="p-3 bg-slate-900/30">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[9px] font-mono text-slate-500 uppercase tracking-widest">Fiber Uplink</span>
+                  <span className="text-[10px] font-mono text-emerald-400">402 MBPS</span>
+                </div>
+                <div className="h-1 w-full bg-slate-800 rounded-full overflow-hidden">
+                  <motion.div initial={{ width: 0 }} animate={{ width: '92%' }} className="h-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]" />
+                </div>
+              </CyberPanel>
+              <button className="flex items-center gap-2 mt-3 text-[10px] font-mono text-slate-500 hover:text-slate-300 transition-colors uppercase tracking-widest px-2 w-full text-left">
+                <Lock size={12} /> Cipher Vault
+              </button>
+            </>
+          ) : (
+            <div className="flex flex-col items-center gap-3 text-slate-500 mb-1">
+              <div 
+                className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse relative group cursor-help shadow-[0_0_8px_rgba(16,185,129,0.6)]"
+              >
+                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-emerald-500/30 text-emerald-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
+                  Uplink: 402 MBPS
+                </div>
+              </div>
+            </div>
+          )}
+          
+          <div className={`flex items-center justify-between mt-3 border-t border-slate-900/60 pt-3 ${isSidebarCollapsed ? 'flex-col gap-2.5 px-0' : 'px-2'}`}>
+            {!isSidebarCollapsed ? (
+              <div className="flex items-center gap-2.5 min-w-0">
+                {user.photoURL ? (
+                  <img 
+                    src={user.photoURL} 
+                    alt="Pilot Avatar" 
+                    referrerPolicy="no-referrer" 
+                    className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover shrink-0 shadow-sm shadow-cyan-500/20" 
+                  />
+                ) : (
+                  <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold shrink-0">
+                    {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="flex flex-col min-w-0">
+                  <span className="text-[10px] font-mono text-white truncate uppercase font-extrabold tracking-tight">{user.displayName || 'PILOT'}</span>
+                  <span className="text-[8px] font-mono text-slate-500 truncate">{user.email || 'Local Node'}</span>
+                </div>
+              </div>
+            ) : (
+              <div className="relative group cursor-pointer">
+                {user.photoURL ? (
+                  <img 
+                    src={user.photoURL} 
+                    alt="Pilot Avatar" 
+                    referrerPolicy="no-referrer" 
+                    className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover shrink-0" 
+                  />
+                ) : (
+                  <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold">
+                    {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-cyan-500/30 text-white text-[11px] font-mono rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
+                  <div className="font-bold uppercase text-cyan-300">{user.displayName || 'PILOT'}</div>
+                  <div className="text-[9px] text-slate-400">{user.email || 'Local Node'}</div>
+                </div>
+              </div>
+            )}
+            <div className="relative group">
+              <button 
+                onClick={handleSignOut}
+                className="p-2 hover:bg-red-500/10 border border-transparent hover:border-red-500/20 rounded-xl text-slate-500 hover:text-red-400 transition-all cursor-pointer shrink-0"
+                title={!isSidebarCollapsed ? "Disconnect Protocol" : undefined}
+              >
+                <LogOut size={14} />
+              </button>
+              {isSidebarCollapsed && (
+                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-red-500/30 text-red-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
+                  Disconnect Protocol
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer Backdrop & Sliding Drawer (<768px) */}
+      <AnimatePresence>
+        {isMobileNavOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsMobileNavOpen(false)}
+              className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-[99] md:hidden"
+            />
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', damping: 25, stiffness: 220 }}
+              className="fixed inset-y-0 left-0 w-72 bg-slate-950/95 border-r border-slate-900/90 z-[100] p-5 flex flex-col md:hidden shadow-2xl"
+            >
+              {/* Mobile Drawer Header */}
+              <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-900/80">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center p-0.5 shadow-lg shadow-cyan-500/20">
+                    <div className="w-full h-full bg-slate-950 rounded-[9px] flex items-center justify-center">
+                      <BrainCircuit size={18} className="text-cyan-400" />
+                    </div>
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-black italic tracking-tighter uppercase text-white leading-none">Buddy_Sensei</h2>
+                    <p className="text-[10px] font-mono text-cyan-500/80 mt-1 uppercase tracking-widest leading-none">Mobile Protocol</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileNavOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-900 transition-colors cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Mobile Navigation List */}
+              <nav className="flex-1 space-y-1 overflow-y-auto pr-0.5 custom-scrollbar">
+                <NavItem active={activeTab === 'landing'} icon={Sparkles} label="Overview" onClick={() => { setActiveTab('landing'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'dashboard'} icon={LayoutDashboard} label="Dashboard" onClick={() => { setActiveTab('dashboard'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'chat'} icon={Bot} label="AI Coach" onClick={() => { setActiveTab('chat'); setIsMobileNavOpen(false); }} badgeColor="cyan" />
+                <NavItem active={activeTab === 'library'} icon={Gamepad2} label="Game Tracker" onClick={() => { setActiveTab('library'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'clinic'} icon={Monitor} label="The Clinic" onClick={() => { setActiveTab('clinic'); setIsMobileNavOpen(false); }} badgeCount={1} badgeColor="red" />
+                <NavItem active={activeTab === 'guides'} icon={BookOpen} label="Guides & Tips" onClick={() => { setActiveTab('guides'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'recommendations'} icon={Sparkles} label="Recommendations" onClick={() => { setActiveTab('recommendations'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => { setActiveTab('invites'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => { setActiveTab('locker'); setIsMobileNavOpen(false); }} badgeCount={activeTasksCount} badgeColor="cyan" />
+                <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => { setActiveTab('scene'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => { setActiveTab('crosspost'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => { setActiveTab('tests'); setIsMobileNavOpen(false); }} badgeCount={33} badgeColor="emerald" />
+                <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => { setActiveTab('clientbase'); setIsMobileNavOpen(false); }} badgeCount={realClientCount} badgeColor="cyan" />
+                <NavItem active={activeTab === 'rig'} icon={Cpu} label="Rig Optimizer" onClick={() => { setActiveTab('rig'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'drive'} icon={HardDrive} label="Google Drive" onClick={() => { setActiveTab('drive'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'registry'} icon={Database} label="The Meta" onClick={() => { setActiveTab('registry'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'catalogue'} icon={Box} label="3D Catalogue" onClick={() => { setActiveTab('catalogue'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'pricing'} icon={Crown} label="Sensei Pass" onClick={() => { setActiveTab('pricing'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'anomalies'} icon={AlertTriangle} label="Anomalies" onClick={() => { setActiveTab('anomalies'); setIsMobileNavOpen(false); }} badgeCount={unresolvedAnomaliesCount} badgeColor="red" />
+                <NavItem active={isSettingsOpen} icon={Settings} label="Settings" onClick={() => { setIsSettingsOpen(true); setIsMobileNavOpen(false); }} />
+              </nav>
+
+              {/* Mobile Drawer Footer */}
+              <div className="pt-4 border-t border-slate-900/60 mt-auto">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {user.photoURL ? (
+                      <img src={user.photoURL} alt="Avatar" className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover" />
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold">
+                        {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono text-white truncate font-extrabold">{user.displayName || 'PILOT'}</div>
+                      <div className="text-[9px] font-mono text-cyan-400 font-bold uppercase">{userTier} PASS</div>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={handleSignOut}
+                    className="p-2 hover:bg-red-500/10 rounded-xl text-slate-500 hover:text-red-400"
+                    title="Disconnect"
+                  >
+                    <LogOut size={16} />
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Main Content Area */}
+      <main className="flex-1 relative z-10 flex flex-col overflow-hidden min-w-0">
+        {/* Top Header */}
+        <header className="h-16 border-b border-slate-900/80 bg-slate-950/40 backdrop-blur-xl flex items-center justify-between px-4 sm:px-8 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3">
+            {/* Mobile Hamburger Button (<768px) */}
+            <button
+              id="btn-mobile-nav-hamburger"
+              type="button"
+              onClick={() => setIsMobileNavOpen(true)}
+              className="p-2 -ml-1 rounded-xl text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-colors border border-transparent hover:border-slate-800 flex md:hidden items-center cursor-pointer"
+              title="Open Navigation Menu"
+            >
+              <Menu size={20} />
+            </button>
+
+            {/* Desktop Header Sidebar Collapse/Expand Toggle Button (>=768px) */}
+            <button
+              id="btn-header-toggle-sidebar"
+              type="button"
+              onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+              className="hidden md:flex p-2 -ml-2 rounded-xl text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-colors border border-transparent hover:border-slate-800 items-center gap-2 cursor-pointer"
+              title={isSidebarCollapsed ? "Expand Sidebar (Ctrl+B)" : "Collapse Sidebar (Ctrl+B)"}
+            >
+              {isSidebarCollapsed ? (
+                <PanelLeftOpen size={18} className="text-cyan-400" />
+              ) : (
+                <PanelLeftClose size={18} />
+              )}
+              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 hidden sm:inline">
+                {isSidebarCollapsed ? 'Expand' : 'Collapse'}
+              </span>
+            </button>
+
+            <div className="h-4 w-px bg-slate-800 hidden sm:block" />
+
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse shadow-[0_0_8px_rgba(34,211,238,0.5)]" />
+              <span className="text-[10px] font-mono text-slate-400 uppercase tracking-[0.2em]">Buddy: Active</span>
+            </div>
+            <div className="h-4 w-px bg-slate-800 mx-1 hidden sm:block" />
+            <button
+              id="header-client-count-pill"
+              type="button"
+              onClick={() => setActiveTab('clientbase')}
+              className="text-[10px] font-mono text-cyan-300 hover:text-white bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-500/30 hover:border-cyan-400 px-2.5 py-1 rounded-full uppercase tracking-wider hidden sm:flex items-center gap-1.5 cursor-pointer transition-all shadow-[0_0_8px_rgba(34,211,238,0.15)] group"
+              title="Real-Time Active Clients in Protocol (Click to open ClientBase)"
+            >
+              <Users size={12} className="text-cyan-400 group-hover:scale-110 transition-transform" />
+              <span>Clients: <strong className="text-white font-bold">{realClientCount}</strong></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]" />
+            </button>
+            <div className="h-4 w-px bg-slate-800 mx-1 hidden sm:block" />
+            <div className="text-[10px] font-mono text-slate-500 uppercase tracking-widest hidden sm:flex items-center gap-2">
+              <Zap size={12} /> Latency: <span className="text-cyan-500">4ms</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+             {/* Sensei Pass Tier Badge & Upgrade CTA */}
+             <button
+               onClick={() => setIsSenseiPassOpen(true)}
+               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono font-bold tracking-wider transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
+                 userTier === 'syndicate'
+                   ? 'bg-violet-500/15 border-violet-500/40 text-violet-300 shadow-[0_0_12px_rgba(139,92,246,0.2)]'
+                   : userTier === 'pro'
+                     ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.2)]'
+                     : 'bg-gradient-to-r from-cyan-500/10 to-amber-500/10 border-amber-500/30 text-amber-300 hover:border-amber-400'
+               }`}
+               title="Open Sensei Pass & Monetization Hub"
+             >
+               {userTier === 'syndicate' ? (
+                 <Flame size={13} className="text-violet-400 shrink-0" />
+               ) : userTier === 'pro' ? (
+                 <Crown size={13} className="text-cyan-400 shrink-0" />
+               ) : (
+                 <Crown size={13} className="text-amber-400 shrink-0" />
+               )}
+               <span>
+                 {userTier === 'syndicate'
+                   ? 'SYNDICATE'
+                   : userTier === 'pro'
+                     ? 'SENSEI PRO'
+                     : 'UPGRADE TO PRO'}
+               </span>
+             </button>
+
+             {/* Neural Compute Credits Counter */}
+             <button
+               onClick={() => setIsSenseiPassOpen(true)}
+               className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-900/60 border border-slate-800 hover:border-violet-500/40 rounded-full text-[11px] font-mono text-slate-300 hover:text-white transition-all cursor-pointer whitespace-nowrap shrink-0"
+               title="Neural Compute Credits (Click to Refill)"
+             >
+               <Zap size={12} className="text-amber-400 shrink-0" />
+               <span className="font-bold tabular-nums">{neuralCredits}</span>
+               <span className="text-[9px] text-slate-500 font-normal">CR</span>
+             </button>
+
+             <div className="relative hidden md:block">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
+                <input 
+                  type="text" 
+                  placeholder="Scan Telemetry..." 
+                  className="bg-slate-900/50 border border-slate-800 rounded-full py-1.5 pl-9 pr-4 text-xs font-mono focus:outline-none focus:border-cyan-500/50 transition-all w-40 focus:w-56"
+                />
+             </div>
+             <button 
+                onClick={() => {
+                  const newTheme: ThemeOption = appSettings.theme === 'light' ? 'cyber-dark' : 'light';
+                  const newSettings: AppSettings = { ...appSettings, theme: newTheme };
+                  setAppSettings(newSettings);
+                  localStorage.setItem('buddy_app_settings', JSON.stringify(newSettings));
+                  document.body.setAttribute('data-theme', newTheme);
+                }}
+                className="p-2 hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
+                title={`Switch to ${appSettings.theme === 'light' ? 'Dark' : 'Light'} Mode`}
+             >
+                {appSettings.theme === 'light' ? (
+                  <Moon size={18} className="text-slate-500 group-hover:text-cyan-400" />
+                ) : (
+                  <Sun size={18} className="text-slate-500 group-hover:text-amber-400" />
+                )}
+             </button>
+             <button 
+                onClick={() => setIsSettingsOpen(true)}
+                className="p-2 hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
+                title="System Settings"
+             >
+                <Settings size={18} className="text-slate-500 group-hover:text-cyan-400" />
+             </button>
+          </div>
+        </header>
+
+        {/* Scrollable Viewport */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 relative">
+          {/* Floating Pro Toast Notification */}
+          <AnimatePresence>
+            {proToast && (
+              <motion.div
+                initial={{ opacity: 0, y: -20, scale: 0.95 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -20, scale: 0.95 }}
+                className="absolute top-6 right-8 z-50 p-4 bg-gradient-to-r from-cyan-950 via-slate-900 to-slate-950 border border-cyan-500/50 rounded-2xl shadow-2xl flex items-center gap-3 text-cyan-300 font-mono text-xs max-w-md backdrop-blur-md"
+              >
+                <Sparkles size={16} className="text-cyan-400 shrink-0 animate-pulse" />
+                <span className="flex-1">{proToast}</span>
+                <button onClick={() => setProToast(null)} className="text-slate-500 hover:text-white text-xs">✕</button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence mode="wait">
+            {activeTab === 'landing' && (
+              <motion.div 
+                key="landing"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <LandingTab onNavigate={(tab) => setActiveTab(tab)} />
+              </motion.div>
+            )}
+
+            {activeTab === 'chat' && (
+              <motion.div 
+                key="chat"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <ChatTab onNavigateTab={(tab) => setActiveTab(tab)} />
+              </motion.div>
+            )}
+
+            {activeTab === 'library' && (
+              <motion.div 
+                key="library"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <GameLibraryTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'guides' && (
+              <motion.div 
+                key="guides"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <GuidesTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'recommendations' && (
+              <motion.div 
+                key="recommendations"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <RecommendationsTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'invites' && (
+              <motion.div 
+                key="invites"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <InvitesTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'scene' && (
+              <motion.div 
+                key="scene"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <TheSceneTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'crosspost' && (
+              <motion.div 
+                key="crosspost"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <CrossPostStudioTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'tests' && (
+              <motion.div 
+                key="tests"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <VerificationTestsTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'dashboard' && (
+              <motion.div 
+                key="dashboard"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                className="space-y-8"
+              >
+                {/* Hero / System Status */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  <div className="lg:col-span-2">
+                    <CyberPanel title="Operational Tempo (Matches/Hr)" icon={Activity} className="p-6">
+                      <div className="h-64 mt-4">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={senseiMetrics}>
+                            <defs>
+                              <linearGradient id="cyanGradient" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.3}/>
+                                <stop offset="95%" stopColor="#22d3ee" stopOpacity={0}/>
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                            <XAxis dataKey="time" hide />
+                            <YAxis domain={[0, 500]} hide />
+                            <Tooltip 
+                              contentStyle={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: '10px', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }} 
+                              itemStyle={{ color: '#06b6d4' }}
+                            />
+                            <Area type="monotone" dataKey="throughput" stroke="#22d3ee" fillOpacity={1} fill="url(#cyanGradient)" />
+                            <Area type="monotone" dataKey="stability" stroke="#a855f7" fillOpacity={0} />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </CyberPanel>
+                  </div>
+                  
+                  <div className="space-y-6">
+                    <CyberPanel title="Lead support Nodes" icon={Link} className="p-4">
+                       <div className="space-y-4 py-2">
+                          {[
+                            { name: "BaNano core", status: "Connected", icon: Cpu, type: "Replit" },
+                            { name: "Archive Prime", status: "Synced", icon: Database, type: "Airtable" },
+                            { name: "Skill Issue Engine", status: "Active", icon: BrainCircuit, type: "VOD Review" }
+                          ].map((conn, i) => (
+                            <div key={i} className="flex items-center justify-between p-3 bg-slate-900/40 rounded-xl border border-slate-800/50 hover:border-cyan-500/30 transition-all cursor-pointer">
+                               <div className="flex items-center gap-3">
+                                  <conn.icon size={16} className="text-cyan-400" />
+                                  <div>
+                                     <div className="text-[11px] font-bold text-white uppercase italic">{conn.name}</div>
+                                     <div className="text-[9px] font-mono text-slate-500 uppercase">{conn.type}</div>
+                                  </div>
+                               </div>
+                               <div className="flex items-center gap-2">
+                                  <div className={`w-1.5 h-1.5 rounded-full ${conn.status === 'Connected' || conn.status === 'Active' ? 'bg-cyan-500 animate-pulse shadow-[0_0_5px_#06b6d4]' : 'bg-emerald-500 shadow-[0_0_5px_#10b981]'}`} />
+                                  <span className="text-[9px] font-mono text-slate-400 uppercase tracking-tighter">{conn.status}</span>
+                               </div>
+                            </div>
+                          ))}
+                       </div>
+                    </CyberPanel>
+                  </div>
+                </div>
+
+                {/* ClientBase Cohort Assessment Banner */}
+                <div className="relative group overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900/90 via-slate-950 to-cyan-950/40 border border-cyan-500/30 p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
+                  <div className="flex items-center gap-4">
+                    <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 shrink-0">
+                      <Users size={24} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-cyan-400 font-bold">Buddy ClientBase Telemetry Audit</span>
+                        <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                          {realClientCount > 0 ? 'LIVE COHORT ACTIVE' : 'REAL TELEMETRY ONLY'}
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-bold text-white uppercase mt-0.5 tracking-wide flex flex-wrap items-center gap-2">
+                        <span>{realClientCount} Coached Athletes & Syndicate Teams Active in Protocol</span>
+                        <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-normal">
+                          REAL CLIENT COUNT LIVE
+                        </span>
+                      </h4>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {realClientCount === 0
+                          ? 'Zero synthetic or demo athletes loaded. Open ClientBase to enroll your first real athlete into Firestore.'
+                          : `Tracking live Firestore telemetry across ${realClientCount} enrolled athlete${realClientCount === 1 ? '' : 's'}.`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => setActiveTab('clientbase')}
+                    className="px-4 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-xs font-mono uppercase tracking-wider rounded-xl transition-all shadow-md shadow-cyan-500/20 cursor-pointer shrink-0 flex items-center gap-1.5"
+                  >
+                    <span>Assess ClientBase</span>
+                    <TrendingUp size={14} />
+                  </button>
+                </div>
+
+                {/* Sub Panels */}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                  {neuralMatrix.map((stat, i) => {
+                    const IconComponent = iconMap[stat.icon] || Box;
+                    return (
+                      <CyberPanel key={i} className="p-5">
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="p-2 bg-cyan-500/10 rounded-lg text-cyan-400">
+                            <IconComponent size={18} />
+                          </div>
+                          <span className="text-[10px] font-mono text-emerald-500 uppercase">{stat.change}</span>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 uppercase tracking-widest mb-1">{stat.label}</div>
+                        <div className="text-xl font-black italic uppercase text-white tracking-tighter">{stat.val}</div>
+                      </CyberPanel>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+
+            {activeTab === 'clientbase' && (
+              <motion.div 
+                key="clientbase"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="space-y-6"
+              >
+                <ClientBaseTab 
+                  onAssignRemediationTask={handleCreateTaskFromModal}
+                  onNavigateToLocker={() => setActiveTab('locker')}
+                  onClientCountChange={(count) => setRealClientCount(count)}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'registry' && (
+              <motion.div 
+                key="registry"
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+                className="space-y-6"
+              >
+                <div className="flex items-center justify-between mb-8">
+                   <div>
+                      <h2 className="text-3xl font-black italic tracking-tighter uppercase text-white">The Meta</h2>
+                      <p className="text-xs font-mono text-slate-500 uppercase tracking-widest mt-1">Hero signatures & Tactical geometry</p>
+                   </div>
+                   <button className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold py-2 px-6 rounded-xl transition-all shadow-lg shadow-cyan-500/20 text-xs uppercase tracking-widest flex items-center gap-2">
+                       <Plus size={16} /> Add Protocol
+                   </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {entities.map((entity) => (
+                    <CyberPanel key={entity.id} className="p-6">
+                      <div className="flex items-center justify-between mb-4">
+                        <div className="text-[10px] font-mono text-slate-500 uppercase tracking-widest">{entity.type}</div>
+                        <div className="text-[9px] font-mono px-2 py-0.5 rounded-full border border-violet-500/20 text-violet-400">{entity.meta}</div>
+                        <StatusBadge status={entity.status} />
+                      </div>
+                      <h4 className="text-xl font-black italic uppercase text-white tracking-tight mb-2 group-hover:text-cyan-400 transition-colors">
+                        {entity.title}
+                      </h4>
+                      <p className="text-sm text-slate-500 line-clamp-2 italic font-light mb-6">
+                        "{entity.description}"
+                      </p>
+                      <div className="flex items-center justify-between pt-4 border-t border-slate-900">
+                        <button className="text-[10px] font-mono text-slate-500 hover:text-cyan-400 uppercase tracking-widest flex items-center gap-1.5 transition-colors">
+                           <ExternalLink size={12} /> Sync Link
+                        </button>
+                      </div>
+                    </CyberPanel>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+
+            {activeTab === 'clinic' && (
+              <motion.div 
+                key="clinic"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="space-y-6"
+              >
+                <ClinicTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'locker' && (
+              <motion.div 
+                key="locker"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="space-y-6"
+              >
+                <LockerRoomTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'catalogue' && (
+              <motion.div 
+                key="catalogue"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="space-y-6"
+              >
+                <div className="flex items-center justify-between mb-8">
+                   <div>
+                      <h2 className="text-3xl font-black italic tracking-tighter uppercase text-white">3D Cylinder Catalogue</h2>
+                      <p className="text-xs font-mono text-slate-500 uppercase tracking-widest mt-1">Volumetric Hologram character visualization</p>
+                   </div>
+                </div>
+
+                <CylinderCatalogue currentUserUid={user.uid} />
+              </motion.div>
+            )}
+            
+            {activeTab === 'drive' && (
+              <motion.div 
+                key="drive"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="space-y-6"
+              >
+                <GoogleDriveTab 
+                  user={user} 
+                  tasks={tasks} 
+                  clinicMarkers={clinicMarkers} 
+                  userTier={userTier}
+                  onOpenSenseiPass={() => setIsSenseiPassOpen(true)}
+                  onOpenAutomatedExportModal={() => setIsAutomatedExportModalOpen(true)}
+                  automatedExportConfig={automatedExportConfig}
+                  exportHistory={exportHistory}
+                  onTriggerExportNow={handleTriggerAutomatedExportNow}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'anomalies' && (
+              <motion.div 
+                key="anomalies"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="space-y-6"
+              >
+                <div className="flex items-center justify-between mb-6">
+                  <div>
+                    <h2 className="text-3xl font-black italic tracking-tighter uppercase text-white">Anomalies & Telemetry</h2>
+                    <p className="text-xs font-mono text-slate-500 uppercase tracking-widest mt-1">Real-time system diagnostics & threat response</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleAutoRemediateAnomalies}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-violet-500/20 hover:from-cyan-500/30 hover:to-violet-500/30 border border-cyan-500/40 text-cyan-300 font-mono text-xs font-bold uppercase transition-all shadow-sm cursor-pointer"
+                      title={userTier === 'recruit' ? 'Sensei Pro Feature: Upgrade to run AI remediation' : 'Execute AI Auto-Remediation Script'}
+                    >
+                      <Sparkles size={13} className="text-cyan-400" />
+                      <span>{userTier === 'recruit' ? 'Auto-Remediate (Pro)' : 'Auto-Remediate All'}</span>
+                    </button>
+                    <span className="text-[10px] font-mono px-3 py-1 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 font-bold">
+                      {anomalies.filter(a => !a.resolved).length} ACTIVE INCIDENTS
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  {anomalies.map((anom) => (
+                    <div
+                      key={anom.id}
+                      onClick={() => {
+                        setSelectedAnomaly(anom);
+                        setIsAnomalyModalOpen(true);
+                      }}
+                      className="p-5 bg-slate-900/50 border border-slate-800 rounded-2xl hover:border-cyan-500/40 transition-all cursor-pointer group flex flex-col justify-between space-y-4"
+                    >
+                      <div>
+                        <div className="flex justify-between items-center mb-3">
+                          <span className={`text-[9px] font-mono px-2 py-0.5 rounded-full border uppercase font-bold ${
+                            anom.severity === 'Critical' ? 'bg-red-500/10 text-red-400 border-red-500/20' :
+                            anom.severity === 'Warning' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
+                            'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
+                          }`}>
+                            {anom.severity}
+                          </span>
+                          <span className="text-[9px] font-mono text-slate-500">{anom.timestamp}</span>
+                        </div>
+                        <h4 className="text-sm font-bold text-white group-hover:text-cyan-400 transition-colors mb-1.5">
+                          {anom.title}
+                        </h4>
+                        <p className="text-[11px] text-slate-400 font-mono">
+                          {anom.subsystem}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between pt-3 border-t border-slate-800/80 text-[10px] font-mono">
+                        <span className={anom.resolved ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold animate-pulse'}>
+                          {anom.resolved ? 'RESOLVED' : 'INSPECT LOGS →'}
+                        </span>
+                        <AlertTriangle size={14} className={anom.resolved ? 'text-slate-600' : 'text-amber-400'} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+
+            {activeTab === 'rig' && (
+              <motion.div 
+                key="rig"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="space-y-6"
+              >
+                <RigOptimizerTab onOpenSenseiPass={() => setIsSenseiPassOpen(true)} />
+              </motion.div>
+            )}
+
+            {activeTab === 'pricing' && (
+              <motion.div 
+                key="pricing"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="space-y-8"
+              >
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-3">
+                      <h2 className="text-3xl font-black italic tracking-tighter uppercase text-white">Sensei Pass</h2>
+                      <span className={`text-xs font-mono font-bold px-3 py-1 rounded-full uppercase ${
+                        userTier === 'syndicate' ? 'bg-violet-500/20 text-violet-300 border border-violet-500/40' :
+                        userTier === 'pro' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' :
+                        'bg-slate-800 text-slate-300 border border-slate-700'
+                      }`}>
+                        {userTier === 'syndicate' ? 'ESPORTS SYNDICATE' : userTier === 'pro' ? 'SENSEI PRO ACTIVE' : 'RECRUIT FREE'}
+                      </span>
+                    </div>
+                    <p className="text-xs font-mono text-slate-400 uppercase tracking-widest mt-1">
+                      Choose the competitive tier configured for your playstyle, scrim velocity, and telemetry goals
+                    </p>
+                  </div>
+
+                  <button
+                    onClick={() => setIsSenseiPassOpen(true)}
+                    className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 hover:from-cyan-400 hover:to-violet-500 text-slate-950 font-mono text-xs font-black uppercase tracking-wider transition-all shadow-lg shadow-cyan-500/20 cursor-pointer"
+                  >
+                    <Sparkles size={14} />
+                    <span>Manage / Upgrade Pass</span>
+                  </button>
+                </div>
+
+                {/* 3 Tier Overview Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  {/* Free */}
+                  <div className="p-6 bg-slate-950/60 border border-slate-800 rounded-3xl space-y-4 flex flex-col justify-between">
+                    <div>
+                      <div className="flex justify-between items-center text-xs font-mono text-slate-400 uppercase mb-2">
+                        <span>Recruit</span>
+                        {userTier === 'recruit' && <span className="text-[10px] text-cyan-400 font-bold">CURRENT</span>}
+                      </div>
+                      <div className="text-3xl font-black italic text-white mb-2">$0</div>
+                      <p className="text-xs text-slate-400 mb-4">Baseline telemetry for casual competitive grinders.</p>
+                      <ul className="space-y-2 text-xs font-mono text-slate-400">
+                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> 3 Anomaly monitors</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> 5 AI VOD clip credits</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> Manual Drive backup</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> Rig Bottleneck Doctor</li>
+                      </ul>
+                    </div>
+                    <button
+                      onClick={() => setIsSenseiPassOpen(true)}
+                      className="w-full py-2.5 rounded-xl border border-slate-800 text-xs font-mono uppercase text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    >
+                      {userTier === 'recruit' ? 'Current Tier' : 'Downgrade'}
+                    </button>
+                  </div>
+
+                  {/* Pro */}
+                  <div className="p-6 bg-gradient-to-b from-cyan-950/30 to-slate-950 border border-cyan-500/50 rounded-3xl space-y-4 flex flex-col justify-between ring-1 ring-cyan-500/30 shadow-xl shadow-cyan-500/10">
+                    <div>
+                      <div className="flex justify-between items-center text-xs font-mono text-cyan-400 uppercase font-bold mb-2">
+                        <span className="flex items-center gap-1.5"><Crown size={14} /> Sensei Pro</span>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-bold">POPULAR</span>
+                      </div>
+                      <div className="text-3xl font-black italic text-white mb-2">$9.99 <span className="text-xs font-mono text-slate-400">/ mo</span></div>
+                      <p className="text-xs text-slate-300 mb-4">For serious ranked climbers needing AI VOD debriefs & auto telemetry.</p>
+                      <ul className="space-y-2 text-xs font-mono text-slate-200">
+                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> Unlimited telemetry anomalies</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> 100 monthly AI VOD credits</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> Auto Google Drive sync</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> Auto-remediation script engine</li>
+                      </ul>
+                    </div>
+                    <button
+                      onClick={() => setIsSenseiPassOpen(true)}
+                      className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-mono uppercase font-black tracking-wider transition-all shadow-md shadow-cyan-500/20 cursor-pointer"
+                    >
+                      {userTier === 'pro' ? 'Active Pass' : 'Upgrade to Pro'}
+                    </button>
+                  </div>
+
+                  {/* Syndicate */}
+                  <div className="p-6 bg-slate-950/60 border border-violet-500/40 rounded-3xl space-y-4 flex flex-col justify-between">
+                    <div>
+                      <div className="flex justify-between items-center text-xs font-mono text-violet-400 uppercase font-bold mb-2">
+                        <span className="flex items-center gap-1.5"><Flame size={14} /> Syndicate</span>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 font-bold">TEAMS</span>
+                      </div>
+                      <div className="text-3xl font-black italic text-white mb-2">$29.99 <span className="text-xs font-mono text-slate-400">/ mo</span></div>
+                      <p className="text-xs text-slate-400 mb-4">For scrim teams, collegiate clubs, and private coaches.</p>
+                      <ul className="space-y-2 text-xs font-mono text-slate-300">
+                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> Unlimited AI VOD analysis</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> 10-seat collaborative review</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> Shared team meta playbooks</li>
+                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> Dedicated low-latency node</li>
+                      </ul>
+                    </div>
+                    <button
+                      onClick={() => setIsSenseiPassOpen(true)}
+                      className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-mono uppercase font-black tracking-wider transition-all cursor-pointer"
+                    >
+                      {userTier === 'syndicate' ? 'Active Syndicate' : 'Get Syndicate'}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+          </AnimatePresence>
+        </div>
+      </main>
+
+      {/* Right Intelligence Rail */}
+      <aside className="w-80 border-l border-slate-900/80 bg-slate-950/40 backdrop-blur-xl p-6 hidden xl:flex flex-col gap-8">
+         <CyberPanel title="Operational Intel" icon={Shield} className="p-4">
+            <div className="space-y-6 py-2">
+               <div>
+                  <div className="text-[9px] font-mono text-slate-500 uppercase mb-2 tracking-widest">Active Extraction Mission</div>
+                  <div className="flex items-center gap-3">
+                     <div className="w-2 h-2 rounded-full bg-cyan-500 shrink-0" />
+                     <span className="text-sm font-bold text-white uppercase italic tracking-tight">Mission: Void_Pulse</span>
+                  </div>
+               </div>
+               
+               <div className="space-y-2">
+                  <div className="text-[9px] font-mono text-slate-500 uppercase tracking-widest">Team Syncing Stats</div>
+                  {[
+                    { label: "Core Uplink", val: "Active" },
+                    { label: "Lore Parser", val: "Streaming" },
+                    { label: "Anomaly Scan", val: "Running" }
+                  ].map((item, i) => (
+                    <div key={i} className="flex items-center justify-between text-[10px] font-mono">
+                       <span className="text-slate-500">{item.label}</span>
+                       <span className="text-cyan-400">{item.val}</span>
+                    </div>
+                  ))}
+               </div>
+
+               <div className="pt-4 border-t border-slate-900">
+                  <div className="text-[9px] font-mono text-slate-500 uppercase tracking-widest mb-3">Recent Lore Anomalies</div>
+                  <div className="space-y-3">
+                     <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl">
+                        <div className="flex items-center gap-2 text-red-400 mb-1">
+                           <AlertTriangle size={12} />
+                           <span className="text-[10px] font-bold uppercase">Critical Divergence</span>
+                        </div>
+                        <p className="text-[9px] text-slate-400">Lore entity 'Alpha' state conflict detected between Replit and local cache.</p>
+                     </div>
+                  </div>
+               </div>
+            </div>
+         </CyberPanel>
+
+         <div className="mt-auto">
+            <CyberPanel className="p-4 bg-gradient-to-br from-violet-900/20 to-cyan-900/20">
+               <div className="flex flex-col items-center text-center gap-3">
+                  <div className="p-3 bg-white/5 rounded-full">
+                    <Globe size={24} className="text-violet-400 animate-pulse" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-mono text-violet-300 uppercase tracking-[0.2em]">Ecosystem Scale</div>
+                    <div className="text-lg font-black italic text-white underline decoration-violet-500/50 underline-offset-4">PRIME SECTOR</div>
+                  </div>
+               </div>
+            </CyberPanel>
+         </div>
+      </aside>
+
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        user={user}
+        settings={appSettings}
+        onUpdateSettings={(newSettings) => {
+          setAppSettings(newSettings);
+          localStorage.setItem('buddy_app_settings', JSON.stringify(newSettings));
+          document.body.setAttribute('data-theme', newSettings.theme);
+        }}
+        onOpenSenseiPass={() => {
+          setIsSettingsOpen(false);
+          setIsSenseiPassOpen(true);
+        }}
+      />
+
+      <CreateTaskModal
+        isOpen={isCreateTaskModalOpen}
+        onClose={() => setIsCreateTaskModalOpen(false)}
+        onCreateTask={handleCreateTaskFromModal}
+      />
+
+      <AnomalyModal
+        anomaly={selectedAnomaly}
+        isOpen={isAnomalyModalOpen}
+        onClose={() => setIsAnomalyModalOpen(false)}
+        onResolve={handleResolveAnomaly}
+      />
+
+      <SenseiPassModal
+        isOpen={isSenseiPassOpen}
+        onClose={() => setIsSenseiPassOpen(false)}
+        currentUser={user ? { ...user, tier: userTier, neuralCredits } : null}
+        onPlanChanged={(newTier, newCredits) => {
+          setUserTier(newTier);
+          setNeuralCredits(newCredits);
+          showProNotification(`Sensei Pass updated to ${newTier.toUpperCase()}! Compute balance: ${newCredits} CR`);
+        }}
+      />
+
+      <AutomatedDriveExportModal
+        isOpen={isAutomatedExportModalOpen}
+        onClose={() => setIsAutomatedExportModalOpen(false)}
+        userTier={userTier}
+        tasks={tasks}
+        config={automatedExportConfig}
+        onUpdateConfig={handleUpdateExportConfig}
+        exportHistory={exportHistory}
+        onAddHistoryItem={handleAddExportHistoryItem}
+        onClearHistory={handleClearExportHistory}
+        onOpenSenseiPass={() => setIsSenseiPassOpen(true)}
+        onShowNotification={showProNotification}
+      />
+    </div>
+  );
+};
+
+export default App;
