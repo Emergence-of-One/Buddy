@@ -1,5 +1,6 @@
 import express from "express";
 import path from "path";
+import crypto from "crypto";
 import cors from "cors";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
@@ -8,8 +9,41 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(cors());
-  app.use(express.json());
+  const explicitAllowedOrigins = new Set(
+    [
+      process.env.APP_URL,
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+    ].filter((origin): origin is string => Boolean(origin))
+  );
+
+  app.use((req, res, next) => {
+    const requestHost = req.get("x-forwarded-host") || req.get("host");
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || explicitAllowedOrigins.has(origin)) {
+          return callback(null, true);
+        }
+        try {
+          const originHost = new URL(origin).host;
+          if (requestHost && originHost === requestHost) {
+            return callback(null, true);
+          }
+        } catch {
+          // Malformed origin header
+        }
+        return callback(new Error("CORS origin not allowed"));
+      },
+      credentials: true,
+    })(req, res, next);
+  });
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
   // --- API Routes ---
   console.log("[Aetherium] Initializing API routes...");
@@ -216,6 +250,42 @@ async function startServer() {
 
   // Stripe Webhook Event Fulfillment Endpoint
   app.post("/api/webhooks/stripe", (req, res) => {
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!webhookSecret) {
+      return res.status(503).json({ error: "Stripe webhook secret is not configured" });
+    }
+
+    const sigHeader = req.headers["stripe-signature"];
+    if (typeof sigHeader !== "string") {
+      return res.status(401).json({ error: "Missing stripe-signature header" });
+    }
+
+    const parts = Object.fromEntries(
+      sigHeader.split(",").map((kv) => {
+        const [k, v] = kv.split("=");
+        return [k?.trim(), v?.trim()];
+      })
+    );
+    const timestamp = parts["t"];
+    const signature = parts["v1"];
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+
+    if (!timestamp || !signature || !rawBody) {
+      return res.status(401).json({ error: "Invalid stripe-signature format" });
+    }
+
+    const signedPayload = `${timestamp}.${rawBody.toString("utf8")}`;
+    const expectedSig = crypto
+      .createHmac("sha256", webhookSecret)
+      .update(signedPayload, "utf8")
+      .digest("hex");
+
+    const sigBuf = Buffer.from(signature, "hex");
+    const expectedBuf = Buffer.from(expectedSig, "hex");
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return res.status(401).json({ error: "Invalid Stripe webhook signature" });
+    }
+
     const { type, data } = req.body;
     console.log(`[Stripe Webhook Received] event: ${type}`);
 

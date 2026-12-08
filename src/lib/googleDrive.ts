@@ -12,16 +12,18 @@ export const DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive.metadata.readonly'
 ];
 
-// Persistent cached access token across page reloads / tab navigations
-const getStoredToken = (): string | null => {
+// Keep OAuth access token strictly in JS memory (never persist bearer tokens in Web Storage)
+const purgeLegacyStoredToken = () => {
   try {
-    return localStorage.getItem('buddy_google_drive_token') || sessionStorage.getItem('buddy_google_drive_token');
+    localStorage.removeItem('buddy_google_drive_token');
+    sessionStorage.removeItem('buddy_google_drive_token');
   } catch {
-    return null;
+    // Storage fallback
   }
 };
+purgeLegacyStoredToken();
 
-let cachedAccessToken: string | null = getStoredToken();
+let cachedAccessToken: string | null = null;
 let isSigningIn = false;
 
 // Initialize auth state listener to manage cached token
@@ -67,25 +69,12 @@ export const googleSignInWithDrive = async (): Promise<{ user: User; accessToken
 };
 
 export const getCachedDriveToken = (): string | null => {
-  if (!cachedAccessToken) {
-    cachedAccessToken = getStoredToken();
-  }
   return cachedAccessToken;
 };
 
 export const setCachedDriveToken = (token: string | null) => {
   cachedAccessToken = token;
-  try {
-    if (token) {
-      localStorage.setItem('buddy_google_drive_token', token);
-      sessionStorage.setItem('buddy_google_drive_token', token);
-    } else {
-      localStorage.removeItem('buddy_google_drive_token');
-      sessionStorage.removeItem('buddy_google_drive_token');
-    }
-  } catch {
-    // Storage fallback
-  }
+  purgeLegacyStoredToken();
 };
 
 export interface DriveFileItem {
