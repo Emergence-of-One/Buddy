@@ -44,7 +44,8 @@ import {
   ArrowLeft,
   CheckCircle2,
   Info,
-  Shield
+  Shield,
+  X
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -79,13 +80,14 @@ const GoogleIcon: React.FC<{ size?: number; className?: string }> = ({ size = 18
 interface AuthScreenProps {
   onAuthSuccess: () => void;
   onLocalAuthSuccess?: (user: AppUser) => void;
+  onClose?: () => void;
 }
 
 type AuthMode = 'login' | 'register' | 'forgot_password';
 
 const BOOTSTRAPPED_UIDS = new Set<string>();
 
-export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProps) => {
+export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthScreenProps) => {
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [rememberMe, setRememberMe] = useState<boolean>(() => isAuthPersistenceEnabled());
   const [email, setEmail] = useState(() => getRememberedEmail());
@@ -115,6 +117,17 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
     }
     return () => clearTimeout(timer);
   }, [resetCooldown]);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   // Password strength analysis
   const passwordStrength = useMemo(() => {
@@ -435,7 +448,21 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
   };
 
   return (
-    <div className="min-h-screen w-full bg-slate-950 text-slate-200 selection:bg-cyan-500/30 font-sans overflow-hidden flex items-center justify-center relative px-4 py-8">
+    <div
+      role={onClose ? 'dialog' : undefined}
+      aria-modal={onClose ? 'true' : undefined}
+      aria-label={onClose ? 'Sign in to Buddy Sensei' : undefined}
+      onClick={(e) => {
+        if (onClose && e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+      className={
+        onClose
+          ? 'fixed inset-0 z-[120] w-full bg-slate-950/85 backdrop-blur-md text-slate-200 selection:bg-cyan-500/30 font-sans overflow-y-auto flex items-center justify-center px-4 py-8'
+          : 'min-h-screen w-full bg-slate-950 text-slate-200 selection:bg-cyan-500/30 font-sans overflow-hidden flex items-center justify-center relative px-4 py-8'
+      }
+    >
       {/* Ambient Cyber Grid & Glow */}
       <div className="absolute inset-0 pointer-events-none">
         <div className="absolute top-0 left-0 w-full h-[550px] bg-gradient-to-b from-cyan-900/15 via-violet-950/10 to-transparent" />
@@ -446,9 +473,19 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
         initial={{ opacity: 0, y: 15 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2 }}
-        className="w-full max-w-md relative z-10"
+        className="w-full max-w-md relative z-10 my-auto"
       >
-        <div className="bg-slate-950/90 backdrop-blur-xl border border-slate-800/90 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5">
+        <div className="relative bg-slate-950/90 backdrop-blur-xl border border-slate-800/90 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close sign in dialog"
+              className="absolute top-4 right-4 p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900 transition-colors cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+          )}
           {/* Header Branding */}
           <div className="flex flex-col items-center text-center gap-2.5">
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-500 via-violet-600 to-emerald-500 flex items-center justify-center p-0.5 shadow-lg shadow-cyan-500/20">
@@ -459,7 +496,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
             <div>
               <h1 className="text-xl font-black italic tracking-tighter uppercase text-white leading-none">Buddy_Sensei</h1>
               <div className="flex items-center justify-center gap-1.5 mt-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" aria-hidden="true" />
                 <span className="text-[10px] font-mono text-cyan-400 uppercase tracking-widest font-semibold">Aetherium Core Uplink</span>
               </div>
             </div>
@@ -616,6 +653,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
+                    aria-label={showPassword ? "Hide passcode" : "Reveal passcode"}
                     title={showPassword ? "Hide passcode" : "Reveal passcode"}
                   >
                     {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -722,6 +760,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? "Hide passcode" : "Reveal passcode"}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
                   >
                     {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -772,6 +811,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
                   <button
                     type="button"
                     onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    aria-label={showConfirmPassword ? "Hide confirmation passcode" : "Reveal confirmation passcode"}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
                   >
                     {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -826,6 +866,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
                     setSuccessNotice(null);
                   }}
                   className="p-1 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-all cursor-pointer"
+                  aria-label="Return to login"
                   title="Return to login"
                 >
                   <ArrowLeft size={16} />
@@ -974,6 +1015,9 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess }: AuthScreenProp
 
             <button
               type="button"
+              role="switch"
+              aria-checked={rememberMe}
+              aria-label="Remember authentication session"
               onClick={() => {
                 const nextVal = !rememberMe;
                 setRememberMe(nextVal);

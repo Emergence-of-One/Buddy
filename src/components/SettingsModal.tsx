@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, Volume2, VolumeX, Bell, Sun, Moon, Sliders, Check, 
   RotateCcw, Sparkles, ShieldCheck, Palette, Zap, Radio, BellOff,
@@ -23,6 +23,7 @@ interface SettingsModalProps {
   settings: AppSettings;
   onUpdateSettings: (newSettings: AppSettings) => void;
   onOpenSenseiPass?: () => void;
+  onRequireAuth?: () => void;
 }
 
 // Web Audio API chime synthesizer for testing sound volume
@@ -65,6 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onUpdateSettings,
   onOpenSenseiPass,
+  onRequireAuth,
 }) => {
   const [activeTab, setActiveTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing'>('appearance');
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
@@ -197,11 +199,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     showToast("Reset to factory defaults");
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+        className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md"
+      >
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -216,13 +235,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Sliders size={18} />
               </div>
               <div>
-                <h3 className="text-sm font-bold font-mono uppercase tracking-wider text-white">System Settings</h3>
+                <h3 id="settings-modal-title" className="text-sm font-bold font-mono uppercase tracking-wider text-white">System Settings</h3>
                 <p className="text-[10px] font-mono text-slate-400">Configure visual themes, acoustics, and alerts</p>
               </div>
             </div>
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800/60 rounded-xl transition-all"
+              aria-label="Close system settings"
+              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800/60 rounded-xl transition-all cursor-pointer"
             >
               <X size={18} />
             </button>
@@ -492,8 +513,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={localSettings.soundEffects}
+                      aria-label="Toggle UI interaction sounds"
                       onClick={() => handleChange('soundEffects', !localSettings.soundEffects)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 ${
+                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.soundEffects ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -512,8 +536,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={localSettings.ambientHum}
+                      aria-label="Toggle ambient telemetry hum"
                       onClick={() => handleChange('ambientHum', !localSettings.ambientHum)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 ${
+                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.ambientHum ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -541,8 +568,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={localSettings.systemAlerts}
+                      aria-label="Toggle system telemetry alerts"
                       onClick={() => handleChange('systemAlerts', !localSettings.systemAlerts)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 ${
+                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.systemAlerts ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -563,8 +593,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={localSettings.taskNotifications}
+                      aria-label="Toggle task sync notifications"
                       onClick={() => handleChange('taskNotifications', !localSettings.taskNotifications)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 ${
+                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.taskNotifications ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -585,8 +618,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={localSettings.anomalyAlerts}
+                      aria-label="Toggle threat and anomaly warnings"
                       onClick={() => handleChange('anomalyAlerts', !localSettings.anomalyAlerts)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 ${
+                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.anomalyAlerts ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -678,9 +714,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <p className="text-xs text-amber-400 font-mono">
-                      Currently running in local guest mode. Sign in to synchronize preferences across devices.
-                    </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className="text-xs text-amber-400 font-mono">
+                        Currently running in public preview mode. Sign in to synchronize preferences across devices.
+                      </p>
+                      {onRequireAuth && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onRequireAuth();
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-xs font-bold uppercase tracking-wider cursor-pointer shrink-0"
+                        >
+                          Sign In / Sync
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -712,6 +762,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={localSettings.persistentAuth}
+                        aria-label="Toggle persistent user authentication"
                         onClick={async () => {
                           const nextVal = !localSettings.persistentAuth;
                           handleChange('persistentAuth', nextVal);
@@ -742,6 +795,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={localSettings.rememberCredentials}
+                        aria-label="Toggle remember device coordinates"
                         onClick={() => {
                           const nextVal = !localSettings.rememberCredentials;
                           handleChange('rememberCredentials', nextVal);

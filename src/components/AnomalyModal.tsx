@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertTriangle, CheckCircle2, X, Terminal, Zap } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { AnomalyItem } from '../types';
@@ -16,6 +16,15 @@ export const AnomalyModal: React.FC<AnomalyModalProps> = ({
   onClose,
   onResolve,
 }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!anomaly) return null;
 
   const severityColors = {
@@ -27,7 +36,15 @@ export const AnomalyModal: React.FC<AnomalyModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="anomaly-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -42,7 +59,7 @@ export const AnomalyModal: React.FC<AnomalyModalProps> = ({
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                    <h3 id="anomaly-modal-title" className="text-sm font-mono font-bold text-white uppercase tracking-wide">
                       Anomaly Diagnostics
                     </h3>
                     <span className={`text-[9px] font-mono px-2 py-0.5 rounded-full border uppercase ${severityColors}`}>
@@ -57,7 +74,8 @@ export const AnomalyModal: React.FC<AnomalyModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition-colors"
+                aria-label="Close anomaly diagnostics"
+                className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition-colors cursor-pointer"
               >
                 <X size={18} />
               </button>

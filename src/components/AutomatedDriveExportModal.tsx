@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Clock, 
   HardDrive, 
@@ -66,6 +66,15 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isRunningExport, setIsRunningExport] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string; link?: string } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -212,7 +221,15 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="automated-export-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -232,7 +249,7 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-lg font-black italic uppercase tracking-tight text-white">
+                <h3 id="automated-export-modal-title" className="text-lg font-black italic uppercase tracking-tight text-white">
                   Automated Drive CSV Exports
                 </h3>
                 {isEligibleTier ? (
@@ -254,7 +271,9 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close automated exports modal"
             className="p-2 text-slate-400 hover:text-white hover:bg-slate-900 rounded-xl transition-all cursor-pointer"
           >
             <X size={18} />
@@ -297,8 +316,10 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
                   </a>
                 )}
                 <button 
+                  type="button"
                   onClick={() => setStatusMessage(null)}
-                  className="opacity-60 hover:opacity-100"
+                  aria-label="Dismiss status message"
+                  className="opacity-60 hover:opacity-100 cursor-pointer"
                 >
                   ✕
                 </button>

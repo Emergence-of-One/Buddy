@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Plus, X, Target } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { TrainingTask } from '../types';
@@ -18,6 +18,15 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   const [game, setGame] = useState('Valorant');
   const [priority, setPriority] = useState<'High' | 'Medium' | 'Low'>('High');
   const [initialProgress, setInitialProgress] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +51,15 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-task-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -55,7 +72,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
                   <Target size={20} />
                 </div>
                 <div>
-                  <h3 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                  <h3 id="create-task-modal-title" className="text-sm font-mono font-bold text-white uppercase tracking-wide">
                     New Neural Objective
                   </h3>
                   <p className="text-[10px] font-mono text-slate-400">
@@ -66,7 +83,8 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition-colors"
+                aria-label="Close new objective modal"
+                className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition-colors cursor-pointer"
               >
                 <X size={18} />
               </button>

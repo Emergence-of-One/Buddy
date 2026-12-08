@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Crown, Check, Zap, Sparkles, X, CreditCard, 
   Flame, ArrowRight, RefreshCw
@@ -14,6 +14,7 @@ interface SenseiPassModalProps {
   currentUser: AppUser | null;
   onPlanChanged?: (tier: UserSubscriptionTier, credits: number) => void;
   initialSelectedTier?: UserSubscriptionTier;
+  onRequireAuth?: () => void;
 }
 
 type CreditPackId = 'pack-10' | 'pack-25' | 'pack-60';
@@ -22,7 +23,8 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
   isOpen,
   onClose,
   currentUser,
-  onPlanChanged
+  onPlanChanged,
+  onRequireAuth
 }) => {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -36,13 +38,25 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
   const cardNumber = '4242 •••• •••• 4242';
   const cardExpiry = '12/28';
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const currentTier = currentUser?.tier || 'recruit';
   const currentCredits = currentUser?.neuralCredits ?? 5;
 
   const handleSubscribe = async (tier: UserSubscriptionTier) => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      onRequireAuth?.();
+      return;
+    }
     setIsProcessing(true);
     setSuccessMessage(null);
 
@@ -105,7 +119,10 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
   };
 
   const handleBuyCredits = async (packId: 'pack-10' | 'pack-25' | 'pack-60') => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      onRequireAuth?.();
+      return;
+    }
     setIsProcessing(true);
 
     try {
@@ -146,7 +163,15 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sensei-pass-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -166,7 +191,7 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-xl font-black italic uppercase tracking-tight text-white">Sensei Pass</h3>
+                <h3 id="sensei-pass-modal-title" className="text-xl font-black italic uppercase tracking-tight text-white">Sensei Pass</h3>
                 <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-400">
                   MONETIZATION PROTOCOL
                 </span>
@@ -199,7 +224,9 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={onClose}
+              aria-label="Close Sensei Pass modal"
               className="p-2 text-slate-500 hover:text-white hover:bg-slate-900 rounded-xl transition-all cursor-pointer"
             >
               <X size={18} />
@@ -207,10 +234,30 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
           </div>
         </div>
 
+        {!currentUser && (
+          <div className="bg-cyan-500/10 border-b border-cyan-500/25 px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono text-cyan-300">
+            <span>Public Preview Mode — Sign in to link your account before upgrading or purchasing credits.</span>
+            {onRequireAuth && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onRequireAuth();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold uppercase tracking-wider cursor-pointer shrink-0"
+              >
+                Sign In to Upgrade
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Success Alert */}
         <AnimatePresence>
           {successMessage && (
             <motion.div
+              role="status"
+              aria-live="polite"
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
@@ -221,8 +268,10 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
                 <span>{successMessage}</span>
               </div>
               <button 
+                type="button"
                 onClick={() => setSuccessMessage(null)}
-                className="text-emerald-400/60 hover:text-emerald-300"
+                aria-label="Dismiss status message"
+                className="text-emerald-400/60 hover:text-emerald-300 cursor-pointer"
               >
                 ✕
               </button>
@@ -240,6 +289,9 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
                 </span>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={billingCycle === 'annual'}
+                  aria-label="Toggle annual billing cycle"
                   onClick={() => setBillingCycle(b => b === 'monthly' ? 'annual' : 'monthly')}
                   className="w-12 h-6 bg-slate-900 border border-slate-800 rounded-full p-1 transition-colors relative cursor-pointer"
                 >

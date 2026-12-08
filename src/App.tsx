@@ -8,7 +8,7 @@ import {
   ChevronLeft, ChevronRight, Sun, Moon,
   TrendingUp, Crown, Sparkles, Flame, Check, Users,
   PanelLeftClose, PanelLeftOpen, Menu, X,
-  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy
+  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy, LogIn
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -147,13 +147,16 @@ const NavItem = ({ active, icon: Icon, label, onClick, collapsed, badgeCount, ba
 
   return (
     <button
+      type="button"
       onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      aria-label={label}
       className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all relative group cursor-pointer ${
         active ? 'text-cyan-400 bg-cyan-500/10 shadow-sm shadow-cyan-500/10' : 'text-slate-500 hover:text-slate-200 hover:bg-slate-900/60'
       } ${collapsed ? 'justify-center px-2 py-3' : ''}`}
     >
       <div className="relative shrink-0">
-        <Icon size={18} className={`transition-transform ${active ? 'text-cyan-400 scale-105' : 'text-slate-500 group-hover:text-cyan-400 group-hover:scale-105'}`} />
+        <Icon size={18} aria-hidden="true" className={`transition-transform ${active ? 'text-cyan-400 scale-105' : 'text-slate-500 group-hover:text-cyan-400 group-hover:scale-105'}`} />
         {collapsed && typeof badgeCount === 'number' && badgeCount > 0 && (
           <span className={`absolute -top-1.5 -right-1.5 min-w-[15px] h-[15px] px-1 text-[9px] font-mono rounded-full flex items-center justify-center font-black leading-none ${badgeColorStyles}`}>
             {badgeCount > 99 ? '99+' : badgeCount}
@@ -214,6 +217,7 @@ const App = () => {
     }
   });
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
   // Sync sidebar collapse state to localStorage
   useEffect(() => {
@@ -224,9 +228,14 @@ const App = () => {
     }
   }, [isSidebarCollapsed]);
 
-  // Global keyboard shortcut (Ctrl+B or Cmd+B) to toggle collapsible sidebar
+  // Global keyboard shortcuts (Ctrl+B sidebar toggle, Escape to close drawer/auth modal)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isMobileNavOpen) setIsMobileNavOpen(false);
+        if (isAuthModalOpen) setIsAuthModalOpen(false);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
@@ -238,7 +247,7 @@ const App = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [isMobileNavOpen, isAuthModalOpen]);
   const [user, setUser] = useState<FirebaseUser | AppUser | null>(() => {
     try {
       const savedLocal = localStorage.getItem('buddy_local_pilot_session') || sessionStorage.getItem('buddy_local_pilot_session');
@@ -513,8 +522,15 @@ const App = () => {
   };
 
   const handleCreateTaskFromModal = async (taskData: Omit<TrainingTask, 'id'>) => {
-    if (!user) return;
     const taskId = 't_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+    if (!user || user.uid.startsWith('sandbox_') || user.uid.startsWith('local_')) {
+      setTasks(prev => {
+        const filtered = prev.filter(t => t.id !== taskId);
+        return [...filtered, { ...taskData, id: taskId }];
+      });
+      return;
+    }
+
     const newTask = {
       id: taskId,
       userId: user.uid,
@@ -567,7 +583,44 @@ const App = () => {
 
   const currentUserId = user?.uid;
 
-  // Real-time Firestore synchronizers (deduplicated onSnapshot subscriptions)
+  // Fetch public telemetry metrics & server client count on initial mount
+  useEffect(() => {
+    let active = true;
+    const fetchPublicMetrics = async () => {
+      try {
+        const metricsResponse = await fetch('/api/metrics');
+        if (metricsResponse.ok && active) {
+          const metricsResData = await metricsResponse.json();
+          if (metricsResData.senseiMetrics) {
+            setSenseiMetrics(metricsResData.senseiMetrics);
+          }
+          if (metricsResData.neuralMatrix) {
+            setNeuralMatrix(metricsResData.neuralMatrix);
+          }
+        }
+      } catch (apiError) {
+        console.warn("Unable to fetch real-time metrics from /api/metrics:", apiError);
+      }
+
+      try {
+        const clientsCountRes = await fetch('/api/clients/count');
+        if (clientsCountRes.ok && active) {
+          const countData = await clientsCountRes.json();
+          if (typeof countData.count === 'number') {
+            setRealClientCount(prev => (prev === 0 ? countData.count : prev));
+          }
+        }
+      } catch (err) {
+        console.warn("Unable to fetch client count from /api/clients/count:", err);
+      }
+    };
+    fetchPublicMetrics();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Real-time Firestore synchronizers (authenticated cloud users only)
   useEffect(() => {
     if (!currentUserId) return;
 
@@ -738,38 +791,6 @@ const App = () => {
       console.warn("Could not attach clients count listener:", e);
     }
 
-    // Initial fetch of Sensei metrics without hammering Firebase
-    const fetchApiMetrics = async () => {
-      try {
-        const metricsResponse = await fetch('/api/metrics');
-        if (metricsResponse.ok) {
-          const metricsResData = await metricsResponse.json();
-          if (metricsResData.senseiMetrics) {
-            setSenseiMetrics(metricsResData.senseiMetrics);
-          }
-          if (metricsResData.neuralMatrix) {
-            setNeuralMatrix(metricsResData.neuralMatrix);
-          }
-        }
-      } catch (apiError) {
-        console.warn("Unable to fetch real-time metrics from /api/metrics:", apiError);
-      }
-
-      // Also fetch live client count from server telemetry
-      try {
-        const clientsCountRes = await fetch('/api/clients/count');
-        if (clientsCountRes.ok) {
-          const countData = await clientsCountRes.json();
-          if (typeof countData.count === 'number') {
-            setRealClientCount(prev => (prev === 0 ? countData.count : prev));
-          }
-        }
-      } catch (err) {
-        console.warn("Unable to fetch client count from /api/clients/count:", err);
-      }
-    };
-    fetchApiMetrics();
-
     return () => {
       unsubs.forEach(unsub => unsub());
     };
@@ -798,26 +819,24 @@ const App = () => {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-400 flex flex-col items-center justify-center font-mono text-[10px] uppercase tracking-[0.2em] gap-4">
-        <RefreshCw size={24} className="animate-spin text-cyan-400" />
+      <div role="status" aria-live="polite" className="min-h-screen bg-slate-950 text-slate-400 flex flex-col items-center justify-center font-mono text-[10px] uppercase tracking-[0.2em] gap-4">
+        <RefreshCw size={24} className="animate-spin text-cyan-400" aria-hidden="true" />
         Stabilizing Neural Uplink...
       </div>
     );
   }
 
-  if (!user) {
-    return (
-      <AuthScreen 
-        onAuthSuccess={() => {}} 
-        onLocalAuthSuccess={(localUser) => setUser(localUser)} 
-      />
-    );
-  }
-
   return (
     <div className="min-h-screen bg-slate-950 text-slate-200 selection:bg-cyan-500/30 font-sans overflow-hidden flex">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[200] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-cyan-500 focus:text-slate-950 focus:font-mono focus:text-xs focus:font-bold focus:shadow-xl"
+      >
+        Skip to main content
+      </a>
+
       {/* Visual background layers */}
-      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+      <div className="fixed inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
         <div className="absolute top-0 left-0 w-full h-[460px] bg-gradient-to-b from-cyan-900/10 via-violet-950/5 to-transparent" />
         {/* Theme-aware subtle grid */}
         <div className="absolute inset-0 theme-grid-backdrop" />
@@ -826,19 +845,23 @@ const App = () => {
       {/* Sidebar navigation (Desktop) */}
       <aside 
         id="app-collapsible-sidebar"
+        aria-label="Primary Sidebar Navigation"
         className={`hidden md:flex ${isSidebarCollapsed ? 'w-20 px-3 py-5' : 'w-72 p-5'} transition-all duration-300 ease-in-out border-r border-slate-900/80 bg-slate-950/70 backdrop-blur-3xl flex-col relative z-50 shrink-0 h-screen sticky top-0 select-none shadow-2xl`}
       >
         {/* Toggle Collapse Button on Edge */}
         <button
           id="btn-toggle-sidebar"
+          type="button"
           onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+          aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!isSidebarCollapsed}
           className="absolute top-12 -right-3.5 w-7 h-7 rounded-full bg-slate-900 border border-slate-700/80 hover:border-cyan-400 text-slate-400 hover:text-cyan-300 flex items-center justify-center transition-all cursor-pointer shadow-xl z-50 group hover:shadow-cyan-500/20 hover:scale-110"
           title={isSidebarCollapsed ? "Expand Sidebar (Ctrl+B)" : "Collapse Sidebar (Ctrl+B)"}
         >
           {isSidebarCollapsed ? (
-            <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform" />
+            <ChevronRight size={14} aria-hidden="true" className="group-hover:translate-x-0.5 transition-transform" />
           ) : (
-            <ChevronLeft size={14} className="group-hover:-translate-x-0.5 transition-transform" />
+            <ChevronLeft size={14} aria-hidden="true" className="group-hover:-translate-x-0.5 transition-transform" />
           )}
         </button>
 
@@ -846,14 +869,13 @@ const App = () => {
         <div className={`flex items-center gap-3 mb-6 ${isSidebarCollapsed ? 'justify-center px-0' : 'px-2'}`}>
           <button
             type="button"
-            onClick={() => isSidebarCollapsed && setIsSidebarCollapsed(false)}
-            className={`w-10 h-10 shrink-0 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center p-0.5 shadow-lg shadow-cyan-500/20 ${
-              isSidebarCollapsed ? 'cursor-pointer hover:scale-105 transition-transform' : ''
-            }`}
+            onClick={() => (isSidebarCollapsed ? setIsSidebarCollapsed(false) : setActiveTab('landing'))}
+            aria-label={isSidebarCollapsed ? "Expand sidebar" : "Buddy Sensei Overview"}
+            className="w-10 h-10 shrink-0 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center p-0.5 shadow-lg shadow-cyan-500/20 cursor-pointer hover:scale-105 transition-transform"
             title={isSidebarCollapsed ? "Click to Expand Sidebar" : "Buddy_Sensei Protocol"}
           >
             <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
-              <BrainCircuit size={20} className="text-cyan-400" />
+              <BrainCircuit size={20} className="text-cyan-400" aria-hidden="true" />
             </div>
           </button>
           {!isSidebarCollapsed && (
@@ -871,17 +893,19 @@ const App = () => {
                 id="btn-sidebar-header-collapse"
                 type="button"
                 onClick={() => setIsSidebarCollapsed(true)}
+                aria-label="Collapse sidebar"
+                aria-expanded={!isSidebarCollapsed}
                 className="p-1.5 rounded-lg text-slate-500 hover:text-cyan-400 hover:bg-slate-900 transition-colors cursor-pointer"
                 title="Collapse Sidebar (Ctrl+B)"
               >
-                <PanelLeftClose size={16} />
+                <PanelLeftClose size={16} aria-hidden="true" />
               </button>
             </motion.div>
           )}
         </div>
 
         {/* Scrollable Navigation List */}
-        <nav className="flex-1 space-y-1 overflow-y-auto overflow-x-hidden pr-0.5 custom-scrollbar">
+        <nav aria-label="Main Navigation" className="flex-1 space-y-1 overflow-y-auto overflow-x-hidden pr-0.5 custom-scrollbar">
           <NavItem active={activeTab === 'landing'} icon={Sparkles} label="Overview" onClick={() => setActiveTab('landing')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'dashboard'} icon={LayoutDashboard} label="Dashboard" onClick={() => setActiveTab('dashboard')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'chat'} icon={Bot} label="AI Coach" onClick={() => setActiveTab('chat')} collapsed={isSidebarCollapsed} badgeColor="cyan" />
@@ -992,59 +1016,104 @@ const App = () => {
           )}
           
           <div className={`flex items-center justify-between mt-3 border-t border-slate-900/60 pt-3 ${isSidebarCollapsed ? 'flex-col gap-2.5 px-0' : 'px-2'}`}>
-            {!isSidebarCollapsed ? (
-              <div className="flex items-center gap-2.5 min-w-0">
-                {user.photoURL ? (
-                  <img 
-                    src={user.photoURL} 
-                    alt="Pilot Avatar" 
-                    referrerPolicy="no-referrer" 
-                    className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover shrink-0 shadow-sm shadow-cyan-500/20" 
-                  />
+            {user ? (
+              <>
+                {!isSidebarCollapsed ? (
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {user.photoURL ? (
+                      <img 
+                        src={user.photoURL} 
+                        alt="Pilot Avatar" 
+                        referrerPolicy="no-referrer" 
+                        className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover shrink-0 shadow-sm shadow-cyan-500/20" 
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold shrink-0">
+                        {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[10px] font-mono text-white truncate uppercase font-extrabold tracking-tight">{user.displayName || 'PILOT'}</span>
+                      <span className="text-[8px] font-mono text-slate-500 truncate">{user.email || 'Local Node'}</span>
+                    </div>
+                  </div>
                 ) : (
-                  <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold shrink-0">
-                    {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                  <div className="relative group cursor-pointer">
+                    {user.photoURL ? (
+                      <img 
+                        src={user.photoURL} 
+                        alt="Pilot Avatar" 
+                        referrerPolicy="no-referrer" 
+                        className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover shrink-0" 
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold">
+                        {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-cyan-500/30 text-white text-[11px] font-mono rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
+                      <div className="font-bold uppercase text-cyan-300">{user.displayName || 'PILOT'}</div>
+                      <div className="text-[9px] text-slate-400">{user.email || 'Local Node'}</div>
+                    </div>
                   </div>
                 )}
-                <div className="flex flex-col min-w-0">
-                  <span className="text-[10px] font-mono text-white truncate uppercase font-extrabold tracking-tight">{user.displayName || 'PILOT'}</span>
-                  <span className="text-[8px] font-mono text-slate-500 truncate">{user.email || 'Local Node'}</span>
+                <div className="relative group">
+                  <button 
+                    type="button"
+                    onClick={handleSignOut}
+                    aria-label="Sign out and disconnect protocol"
+                    className="p-2 hover:bg-red-500/10 border border-transparent hover:border-red-500/20 rounded-xl text-slate-500 hover:text-red-400 transition-all cursor-pointer shrink-0"
+                    title={!isSidebarCollapsed ? "Disconnect Protocol" : undefined}
+                  >
+                    <LogOut size={14} aria-hidden="true" />
+                  </button>
+                  {isSidebarCollapsed && (
+                    <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-red-500/30 text-red-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
+                      Disconnect Protocol
+                    </div>
+                  )}
                 </div>
-              </div>
+              </>
             ) : (
-              <div className="relative group cursor-pointer">
-                {user.photoURL ? (
-                  <img 
-                    src={user.photoURL} 
-                    alt="Pilot Avatar" 
-                    referrerPolicy="no-referrer" 
-                    className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover shrink-0" 
-                  />
+              <>
+                {!isSidebarCollapsed ? (
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold shrink-0">
+                        PUB
+                      </div>
+                      <div className="flex flex-col min-w-0">
+                        <span className="text-[10px] font-mono text-white truncate uppercase font-extrabold tracking-tight">Public Explorer</span>
+                        <span className="text-[8px] font-mono text-cyan-400 truncate">Open Preview Mode</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsAuthModalOpen(true)}
+                      aria-label="Sign in or create account"
+                      className="px-2.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer shrink-0 flex items-center gap-1"
+                    >
+                      <LogIn size={12} aria-hidden="true" />
+                      <span>Sign In</span>
+                    </button>
+                  </div>
                 ) : (
-                  <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold">
-                    {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                  <div className="relative group">
+                    <button
+                      type="button"
+                      onClick={() => setIsAuthModalOpen(true)}
+                      aria-label="Sign in or create account"
+                      className="p-2 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-cyan-400 transition-all cursor-pointer shrink-0"
+                    >
+                      <LogIn size={14} aria-hidden="true" />
+                    </button>
+                    <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-cyan-500/30 text-cyan-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
+                      Sign In / Sync
+                    </div>
                   </div>
                 )}
-                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-cyan-500/30 text-white text-[11px] font-mono rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
-                  <div className="font-bold uppercase text-cyan-300">{user.displayName || 'PILOT'}</div>
-                  <div className="text-[9px] text-slate-400">{user.email || 'Local Node'}</div>
-                </div>
-              </div>
+              </>
             )}
-            <div className="relative group">
-              <button 
-                onClick={handleSignOut}
-                className="p-2 hover:bg-red-500/10 border border-transparent hover:border-red-500/20 rounded-xl text-slate-500 hover:text-red-400 transition-all cursor-pointer shrink-0"
-                title={!isSidebarCollapsed ? "Disconnect Protocol" : undefined}
-              >
-                <LogOut size={14} />
-              </button>
-              {isSidebarCollapsed && (
-                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-red-500/30 text-red-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
-                  Disconnect Protocol
-                </div>
-              )}
-            </div>
           </div>
         </div>
       </aside>
@@ -1061,6 +1130,9 @@ const App = () => {
               className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-[99] md:hidden"
             />
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Mobile Navigation Menu"
               initial={{ x: '-100%' }}
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
@@ -1072,7 +1144,7 @@ const App = () => {
                 <div className="flex items-center gap-3">
                   <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center p-0.5 shadow-lg shadow-cyan-500/20">
                     <div className="w-full h-full bg-slate-950 rounded-[9px] flex items-center justify-center">
-                      <BrainCircuit size={18} className="text-cyan-400" />
+                      <BrainCircuit size={18} className="text-cyan-400" aria-hidden="true" />
                     </div>
                   </div>
                   <div>
@@ -1083,14 +1155,15 @@ const App = () => {
                 <button
                   type="button"
                   onClick={() => setIsMobileNavOpen(false)}
+                  aria-label="Close navigation menu"
                   className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-900 transition-colors cursor-pointer"
                 >
-                  <X size={18} />
+                  <X size={18} aria-hidden="true" />
                 </button>
               </div>
 
               {/* Mobile Navigation List */}
-              <nav className="flex-1 space-y-1 overflow-y-auto pr-0.5 custom-scrollbar">
+              <nav aria-label="Mobile Navigation" className="flex-1 space-y-1 overflow-y-auto pr-0.5 custom-scrollbar">
                 <NavItem active={activeTab === 'landing'} icon={Sparkles} label="Overview" onClick={() => { setActiveTab('landing'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'dashboard'} icon={LayoutDashboard} label="Dashboard" onClick={() => { setActiveTab('dashboard'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'chat'} icon={Bot} label="AI Coach" onClick={() => { setActiveTab('chat'); setIsMobileNavOpen(false); }} badgeColor="cyan" />
@@ -1115,28 +1188,50 @@ const App = () => {
 
               {/* Mobile Drawer Footer */}
               <div className="pt-4 border-t border-slate-900/60 mt-auto">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {user.photoURL ? (
-                      <img src={user.photoURL} alt="Avatar" className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover" />
-                    ) : (
-                      <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold">
-                        {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                {user ? (
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {user.photoURL ? (
+                        <img src={user.photoURL} alt="Avatar" className="w-8 h-8 rounded-full border border-cyan-500/40 object-cover" />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono text-[9px] text-cyan-400 font-bold">
+                          {(user.displayName || 'PILOT').substring(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-mono text-white truncate font-extrabold">{user.displayName || 'PILOT'}</div>
+                        <div className="text-[9px] font-mono text-cyan-400 font-bold uppercase">{userTier} PASS</div>
                       </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-mono text-white truncate font-extrabold">{user.displayName || 'PILOT'}</div>
-                      <div className="text-[9px] font-mono text-cyan-400 font-bold uppercase">{userTier} PASS</div>
                     </div>
+                    <button 
+                      type="button"
+                      onClick={handleSignOut}
+                      aria-label="Sign out and disconnect"
+                      className="p-2 hover:bg-red-500/10 rounded-xl text-slate-500 hover:text-red-400 cursor-pointer"
+                      title="Disconnect"
+                    >
+                      <LogOut size={16} aria-hidden="true" />
+                    </button>
                   </div>
-                  <button 
-                    onClick={handleSignOut}
-                    className="p-2 hover:bg-red-500/10 rounded-xl text-slate-500 hover:text-red-400"
-                    title="Disconnect"
-                  >
-                    <LogOut size={16} />
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono text-white truncate font-extrabold uppercase">Public Explorer</div>
+                      <div className="text-[9px] font-mono text-cyan-400 font-bold uppercase">Open Preview</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileNavOpen(false);
+                        setIsAuthModalOpen(true);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer flex items-center gap-1.5 shrink-0"
+                    >
+                      <LogIn size={13} aria-hidden="true" />
+                      <span>Sign In</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </motion.div>
           </>
@@ -1144,19 +1239,21 @@ const App = () => {
       </AnimatePresence>
 
       {/* Main Content Area */}
-      <main className="flex-1 relative z-10 flex flex-col overflow-hidden min-w-0">
+      <main id="main-content" tabIndex={-1} className="flex-1 relative z-10 flex flex-col overflow-hidden min-w-0 focus:outline-none">
         {/* Top Header */}
-        <header className="h-16 border-b border-slate-900/80 bg-slate-950/40 backdrop-blur-xl flex items-center justify-between px-4 sm:px-8 shrink-0">
+        <header aria-label="Top Telemetry Bar" className="h-16 border-b border-slate-900/80 bg-slate-950/40 backdrop-blur-xl flex items-center justify-between px-4 sm:px-8 shrink-0">
           <div className="flex items-center gap-2 sm:gap-3">
             {/* Mobile Hamburger Button (<768px) */}
             <button
               id="btn-mobile-nav-hamburger"
               type="button"
               onClick={() => setIsMobileNavOpen(true)}
+              aria-label="Open navigation menu"
+              aria-expanded={isMobileNavOpen}
               className="p-2 -ml-1 rounded-xl text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-colors border border-transparent hover:border-slate-800 flex md:hidden items-center cursor-pointer"
               title="Open Navigation Menu"
             >
-              <Menu size={20} />
+              <Menu size={20} aria-hidden="true" />
             </button>
 
             {/* Desktop Header Sidebar Collapse/Expand Toggle Button (>=768px) */}
@@ -1164,13 +1261,15 @@ const App = () => {
               id="btn-header-toggle-sidebar"
               type="button"
               onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+              aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-expanded={!isSidebarCollapsed}
               className="hidden md:flex p-2 -ml-2 rounded-xl text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-colors border border-transparent hover:border-slate-800 items-center gap-2 cursor-pointer"
               title={isSidebarCollapsed ? "Expand Sidebar (Ctrl+B)" : "Collapse Sidebar (Ctrl+B)"}
             >
               {isSidebarCollapsed ? (
-                <PanelLeftOpen size={18} className="text-cyan-400" />
+                <PanelLeftOpen size={18} className="text-cyan-400" aria-hidden="true" />
               ) : (
-                <PanelLeftClose size={18} />
+                <PanelLeftClose size={18} aria-hidden="true" />
               )}
               <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 hidden sm:inline">
                 {isSidebarCollapsed ? 'Expand' : 'Collapse'}
@@ -1180,7 +1279,7 @@ const App = () => {
             <div className="h-4 w-px bg-slate-800 hidden sm:block" />
 
             <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse shadow-[0_0_8px_rgba(34,211,238,0.5)]" />
+              <div className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse shadow-[0_0_8px_rgba(34,211,238,0.5)]" aria-hidden="true" />
               <span className="text-[10px] font-mono text-slate-400 uppercase tracking-[0.2em]">Buddy: Active</span>
             </div>
             <div className="h-4 w-px bg-slate-800 mx-1 hidden sm:block" />
@@ -1191,19 +1290,33 @@ const App = () => {
               className="text-[10px] font-mono text-cyan-300 hover:text-white bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-500/30 hover:border-cyan-400 px-2.5 py-1 rounded-full uppercase tracking-wider hidden sm:flex items-center gap-1.5 cursor-pointer transition-all shadow-[0_0_8px_rgba(34,211,238,0.15)] group"
               title="Real-Time Active Clients in Protocol (Click to open ClientBase)"
             >
-              <Users size={12} className="text-cyan-400 group-hover:scale-110 transition-transform" />
+              <Users size={12} className="text-cyan-400 group-hover:scale-110 transition-transform" aria-hidden="true" />
               <span>Clients: <strong className="text-white font-bold">{realClientCount}</strong></span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]" aria-hidden="true" />
             </button>
             <div className="h-4 w-px bg-slate-800 mx-1 hidden sm:block" />
             <div className="text-[10px] font-mono text-slate-500 uppercase tracking-widest hidden sm:flex items-center gap-2">
-              <Zap size={12} /> Latency: <span className="text-cyan-500">4ms</span>
+              <Zap size={12} aria-hidden="true" /> Latency: <span className="text-cyan-500">4ms</span>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+             {!user && (
+               <button
+                 id="btn-header-sign-in"
+                 type="button"
+                 onClick={() => setIsAuthModalOpen(true)}
+                 aria-label="Sign in to sync account"
+                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-mono font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-sm shadow-cyan-500/20"
+               >
+                 <LogIn size={13} aria-hidden="true" />
+                 <span>Sign In</span>
+               </button>
+             )}
+
              {/* Sensei Pass Tier Badge & Upgrade CTA */}
              <button
+               type="button"
                onClick={() => setIsSenseiPassOpen(true)}
                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono font-bold tracking-wider transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
                  userTier === 'syndicate'
@@ -1215,11 +1328,11 @@ const App = () => {
                title="Open Sensei Pass & Monetization Hub"
              >
                {userTier === 'syndicate' ? (
-                 <Flame size={13} className="text-violet-400 shrink-0" />
+                 <Flame size={13} className="text-violet-400 shrink-0" aria-hidden="true" />
                ) : userTier === 'pro' ? (
-                 <Crown size={13} className="text-cyan-400 shrink-0" />
+                 <Crown size={13} className="text-cyan-400 shrink-0" aria-hidden="true" />
                ) : (
-                 <Crown size={13} className="text-amber-400 shrink-0" />
+                 <Crown size={13} className="text-amber-400 shrink-0" aria-hidden="true" />
                )}
                <span>
                  {userTier === 'syndicate'
@@ -1232,24 +1345,28 @@ const App = () => {
 
              {/* Neural Compute Credits Counter */}
              <button
+               type="button"
                onClick={() => setIsSenseiPassOpen(true)}
+               aria-label={`Neural Compute Credits: ${neuralCredits}. Click to refill.`}
                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-900/60 border border-slate-800 hover:border-violet-500/40 rounded-full text-[11px] font-mono text-slate-300 hover:text-white transition-all cursor-pointer whitespace-nowrap shrink-0"
                title="Neural Compute Credits (Click to Refill)"
              >
-               <Zap size={12} className="text-amber-400 shrink-0" />
+               <Zap size={12} className="text-amber-400 shrink-0" aria-hidden="true" />
                <span className="font-bold tabular-nums">{neuralCredits}</span>
                <span className="text-[9px] text-slate-500 font-normal">CR</span>
              </button>
 
              <div className="relative hidden md:block">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" aria-hidden="true" />
                 <input 
                   type="text" 
                   placeholder="Scan Telemetry..." 
+                  aria-label="Scan telemetry search"
                   className="bg-slate-900/50 border border-slate-800 rounded-full py-1.5 pl-9 pr-4 text-xs font-mono focus:outline-none focus:border-cyan-500/50 transition-all w-40 focus:w-56"
                 />
              </div>
              <button 
+                type="button"
                 onClick={() => {
                   const newTheme: ThemeOption = appSettings.theme === 'light' ? 'cyber-dark' : 'light';
                   const newSettings: AppSettings = { ...appSettings, theme: newTheme };
@@ -1257,21 +1374,24 @@ const App = () => {
                   localStorage.setItem('buddy_app_settings', JSON.stringify(newSettings));
                   document.body.setAttribute('data-theme', newTheme);
                 }}
+                aria-label={appSettings.theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
                 className="p-2 hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
                 title={`Switch to ${appSettings.theme === 'light' ? 'Dark' : 'Light'} Mode`}
              >
                 {appSettings.theme === 'light' ? (
-                  <Moon size={18} className="text-slate-500 group-hover:text-cyan-400" />
+                  <Moon size={18} className="text-slate-500 group-hover:text-cyan-400" aria-hidden="true" />
                 ) : (
-                  <Sun size={18} className="text-slate-500 group-hover:text-amber-400" />
+                  <Sun size={18} className="text-slate-500 group-hover:text-amber-400" aria-hidden="true" />
                 )}
              </button>
              <button 
+                type="button"
                 onClick={() => setIsSettingsOpen(true)}
+                aria-label="Open system settings"
                 className="p-2 hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
                 title="System Settings"
              >
-                <Settings size={18} className="text-slate-500 group-hover:text-cyan-400" />
+                <Settings size={18} className="text-slate-500 group-hover:text-cyan-400" aria-hidden="true" />
              </button>
           </div>
         </header>
@@ -1282,14 +1402,23 @@ const App = () => {
           <AnimatePresence>
             {proToast && (
               <motion.div
+                role="status"
+                aria-live="polite"
                 initial={{ opacity: 0, y: -20, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -20, scale: 0.95 }}
                 className="absolute top-6 right-8 z-50 p-4 bg-gradient-to-r from-cyan-950 via-slate-900 to-slate-950 border border-cyan-500/50 rounded-2xl shadow-2xl flex items-center gap-3 text-cyan-300 font-mono text-xs max-w-md backdrop-blur-md"
               >
-                <Sparkles size={16} className="text-cyan-400 shrink-0 animate-pulse" />
+                <Sparkles size={16} className="text-cyan-400 shrink-0 animate-pulse" aria-hidden="true" />
                 <span className="flex-1">{proToast}</span>
-                <button onClick={() => setProToast(null)} className="text-slate-500 hover:text-white text-xs">✕</button>
+                <button
+                  type="button"
+                  onClick={() => setProToast(null)}
+                  aria-label="Dismiss notification"
+                  className="text-slate-500 hover:text-white text-xs cursor-pointer"
+                >
+                  ✕
+                </button>
               </motion.div>
             )}
           </AnimatePresence>
@@ -1612,7 +1741,7 @@ const App = () => {
                    </div>
                 </div>
 
-                <CylinderCatalogue currentUserUid={user.uid} />
+                <CylinderCatalogue currentUserUid={user?.uid || 'public_guest'} />
               </motion.div>
             )}
             
@@ -1834,7 +1963,7 @@ const App = () => {
       </main>
 
       {/* Right Intelligence Rail */}
-      <aside className="w-80 border-l border-slate-900/80 bg-slate-950/40 backdrop-blur-xl p-6 hidden xl:flex flex-col gap-8">
+      <aside aria-label="Operational Intelligence Rail" className="w-80 border-l border-slate-900/80 bg-slate-950/40 backdrop-blur-xl p-6 hidden xl:flex flex-col gap-8">
          <CyberPanel title="Operational Intel" icon={Shield} className="p-4">
             <div className="space-y-6 py-2">
                <div>
@@ -1903,6 +2032,7 @@ const App = () => {
           setIsSettingsOpen(false);
           setIsSenseiPassOpen(true);
         }}
+        onRequireAuth={() => setIsAuthModalOpen(true)}
       />
 
       <CreateTaskModal
@@ -1927,6 +2057,7 @@ const App = () => {
           setNeuralCredits(newCredits);
           showProNotification(`Sensei Pass updated to ${newTier.toUpperCase()}! Compute balance: ${newCredits} CR`);
         }}
+        onRequireAuth={() => setIsAuthModalOpen(true)}
       />
 
       <AutomatedDriveExportModal
@@ -1942,6 +2073,17 @@ const App = () => {
         onOpenSenseiPass={() => setIsSenseiPassOpen(true)}
         onShowNotification={showProNotification}
       />
+
+      {isAuthModalOpen && (
+        <AuthScreen
+          onAuthSuccess={() => setIsAuthModalOpen(false)}
+          onLocalAuthSuccess={(localUser) => {
+            setUser(localUser);
+            setIsAuthModalOpen(false);
+          }}
+          onClose={() => setIsAuthModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

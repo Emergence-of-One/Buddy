@@ -84,6 +84,7 @@ const PRESET_CHARACTERS: Character[] = [
 ];
 
 export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }) => {
+  const isLocalOrPublic = !currentUserUid || currentUserUid === 'public_guest' || currentUserUid.startsWith('sandbox_') || currentUserUid.startsWith('local_');
   const [characters, setCharacters] = useState<Character[]>(PRESET_CHARACTERS);
   const [selectedChar, setSelectedChar] = useState<Character>(PRESET_CHARACTERS[0]);
   const [loading, setLoading] = useState(false);
@@ -152,6 +153,15 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
   useEffect(() => {
     let active = true;
     const fetchCustomCandidates = async () => {
+      if (isLocalOrPublic) {
+        await Promise.resolve();
+        if (active) {
+          setCharacters(PRESET_CHARACTERS);
+          setLoading(false);
+        }
+        return;
+      }
+
       try {
         setLoading(true);
         const qEntity = query(
@@ -226,7 +236,7 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
     return () => {
       active = false;
     };
-  }, [currentUserUid]);
+  }, [currentUserUid, isLocalOrPublic]);
 
   // Handle active holographic cylinder rotation dragging
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -660,7 +670,9 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
 
     try {
       setLoading(true);
-      await setDoc(doc(db, 'metaEntities', charId), newCharEntity);
+      if (!isLocalOrPublic) {
+        await setDoc(doc(db, 'metaEntities', charId), newCharEntity);
+      }
       
       // Update local state immediately
       const appendedChar: Character = {
@@ -706,7 +718,9 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
 
     try {
       setLoading(true);
-      await deleteDoc(doc(db, 'metaEntities', id));
+      if (!isLocalOrPublic) {
+        await deleteDoc(doc(db, 'metaEntities', id));
+      }
       
       setCharacters(prev => prev.filter(c => c.id !== id));
       if (selectedChar.id === id) {
@@ -854,6 +868,8 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
                 ref={canvasRef}
                 width={dimensions.width}
                 height={dimensions.height}
+                role="img"
+                aria-label={`3D holographic cylinder projection for ${selectedChar.name}`}
                 className="relative z-10 max-w-full pointer-events-none"
               />
 
@@ -1042,8 +1058,10 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
                           <span className="text-xs font-mono text-slate-400">{char.syncLevel}%</span>
                           {char.isCustom && (
                             <button
+                              type="button"
                               onClick={(e) => handleDeleteCharacter(char.id, e)}
                               className="p-1 hover:bg-red-500/15 border border-transparent hover:border-red-500/20 text-slate-600 hover:text-red-400 rounded transition-all"
+                              aria-label={`Delete custom pilot ${char.name}`}
                               title="Delete pilot profile"
                             >
                               <Trash2 size={12} />
@@ -1130,6 +1148,8 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
                           key={c.hex}
                           type="button"
                           onClick={() => setNewColor(c.hex)}
+                          aria-label={`Select ${c.name} neon accent`}
+                          aria-pressed={newColor === c.hex}
                           className="w-6 h-6 rounded-full border border-slate-900 relative transition-all"
                           style={{ backgroundColor: c.hex }}
                         >
