@@ -8,7 +8,7 @@ service cloud.firestore {
 
     // 2. Global Safety and Identity Helpers
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
     function incoming() {
       return request.resource.data;
@@ -25,18 +25,30 @@ service cloud.firestore {
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
-    }
 
     // 3. Entity-Specific Structural Validation Helpers
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email'])
-        && data.uid is string && data.uid.size() <= 128
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'emailVerified', 'preferences',
+          'tier', 'subscriptionStatus', 'neuralCredits', 'billingCycle',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
         && data.email is string && data.email.size() <= 200
-        && (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt is string)
-        && (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is string)
-        && (!('preferences' in data) || data.preferences is map)
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && (!('emailVerified' in data) || data.emailVerified is bool)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
+        && (!('preferences' in data) || (
+          data.preferences is map
+          && data.preferences.size() <= 12
+          && data.preferences.keys().hasOnly([
+            'theme', 'uiScale', 'masterVolume', 'soundEffects', 'ambientHum',
+            'systemAlerts', 'taskNotifications', 'anomalyAlerts', 'digestFrequency',
+            'persistentAuth', 'rememberCredentials', 'quickResumeManualOverride'
+          ])
+        ))
         && (!('tier' in data) || data.tier in ['recruit', 'pro', 'syndicate'])
         && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'trial', 'canceled', 'free'])
         && (!('neuralCredits' in data) || (data.neuralCredits is int && data.neuralCredits >= 0 && data.neuralCredits <= 100000))
@@ -45,25 +57,42 @@ service cloud.firestore {
 
     function isValidTask(data) {
       return data.keys().hasAll(['id', 'userId', 'title', 'priority', 'game', 'progress', 'timeSpent', 'createdAt', 'updatedAt'])
-        && data.keys().size() == 9
-        && data.id is string && data.id.size() <= 128
-        && data.userId is string && data.userId.size() <= 128
-        && data.title is string && data.title.size() <= 200
+        && data.keys().hasOnly(['id', 'userId', 'title', 'priority', 'game', 'progress', 'timeSpent', 'goalId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
         && data.priority in ['High', 'Medium', 'Low']
-        && data.game is string && data.game.size() <= 200
+        && data.game is string && data.game.size() > 0 && data.game.size() <= 200
         && data.progress is int && data.progress >= 0 && data.progress <= 100
-        && data.timeSpent is int && data.timeSpent >= 0
+        && data.timeSpent is int && data.timeSpent >= 0 && data.timeSpent <= 10000000
+        && (!('goalId' in data) || isValidId(data.goalId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoal(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'description', 'targetDate', 'category', 'progress', 'linkedTaskIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'description', 'targetDate', 'category', 'progress', 'linkedTaskIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 1000
+        && data.targetDate is string && data.targetDate.size() <= 50
+        && data.category in ['Mechanics', 'Game Sense', 'Hardware/Rig', 'Teamwork']
+        && data.progress is int && data.progress >= 0 && data.progress <= 100
+        && data.linkedTaskIds is list && data.linkedTaskIds.size() <= 50
+        && (data.linkedTaskIds.size() == 0 || isValidId(data.linkedTaskIds[0]))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidClinicMarker(data) {
       return data.keys().hasAll(['id', 'userId', 'type', 'timestamp', 'confidence', 'description', 'createdAt'])
-        && data.keys().size() == 7
-        && data.id is string && data.id.size() <= 128
-        && data.userId is string && data.userId.size() <= 128
-        && data.type is string && data.type.size() <= 200
-        && data.timestamp is string && data.timestamp.size() <= 50
+        && data.keys().hasOnly(['id', 'userId', 'type', 'timestamp', 'confidence', 'description', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.type is string && data.type.size() > 0 && data.type.size() <= 200
+        && data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 50
         && (data.confidence is float || data.confidence is int) && data.confidence >= 0 && data.confidence <= 1
         && data.description is string && data.description.size() <= 1000
         && data.createdAt is timestamp;
@@ -71,133 +100,422 @@ service cloud.firestore {
 
     function isValidMetaEntity(data) {
       return data.keys().hasAll(['id', 'userId', 'title', 'type', 'description', 'status', 'meta', 'createdAt'])
-        && data.keys().size() == 8
-        && data.id is string && data.id.size() <= 128
-        && data.userId is string && data.userId.size() <= 128
-        && data.title is string && data.title.size() <= 200
-        && data.type is string && data.type.size() <= 100
+        && data.keys().hasOnly(['id', 'userId', 'title', 'type', 'description', 'status', 'meta', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.type is string && data.type.size() > 0 && data.type.size() <= 100
         && data.description is string && data.description.size() <= 1000
         && data.status in ['Synced', 'Pending', 'Processing']
-        && data.meta is string && data.meta.size() <= 100
+        && data.meta is string && data.meta.size() > 0 && data.meta.size() <= 100
         && data.createdAt is timestamp;
+    }
+
+    function isValidGuide(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'game', 'category', 'author', 'verified',
+          'upvotes', 'content', 'keySteps', 'tags', 'recommendedTier',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'game', 'category', 'author', 'verified',
+          'upvotes', 'content', 'keySteps', 'tags', 'recommendedTier',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.game is string && data.game.size() > 0 && data.game.size() <= 100
+        && data.category in ['Macro Strategy', 'Mechanics & Aim', 'Economic Exploit', 'Team-Up Synergy']
+        && data.author is string && data.author.size() > 0 && data.author.size() <= 100
+        && data.verified is bool
+        && data.upvotes is int && data.upvotes >= 0 && data.upvotes <= 1000000
+        && data.content is string && data.content.size() <= 4000
+        && data.keySteps is list && data.keySteps.size() <= 20 && (data.keySteps.size() == 0 || (data.keySteps[0] is string && data.keySteps[0].size() <= 500))
+        && data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40))
+        && data.recommendedTier in ['recruit', 'pro', 'syndicate']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidCoachedClient(data) {
       return data.keys().hasAll(['id', 'userId', 'gamerTag', 'email', 'game', 'tier', 'status', 'syncEfficiency', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.userId is string && data.userId.size() <= 128
-        && data.gamerTag is string && data.gamerTag.size() <= 100
+        && data.keys().hasOnly([
+          'id', 'userId', 'name', 'gamerTag', 'avatarUrl', 'email', 'game',
+          'tier', 'status', 'syncEfficiency', 'neuralCreditsUsed', 'lastActive',
+          'churnRisk', 'hardwareStatus', 'metrics', 'coachAssessment',
+          'recommendedAction', 'trainingTasksAssigned', 'trainingTasksCompleted',
+          'joinedDate', 'progressionHistory', 'assignedTasks', 'recentActivity',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.gamerTag is string && data.gamerTag.size() > 0 && data.gamerTag.size() <= 100
+        && (!('name' in data) || (data.name is string && data.name.size() <= 100))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
         && data.email is string && data.email.size() <= 200
-        && data.game is string && data.game.size() <= 100
+        && data.game is string && data.game.size() > 0 && data.game.size() <= 100
         && data.tier in ['recruit', 'pro', 'syndicate']
         && data.status in ['optimal', 'on_track', 'bottlenecked', 'at_risk']
         && data.syncEfficiency is int && data.syncEfficiency >= 0 && data.syncEfficiency <= 100
+        && (!('neuralCreditsUsed' in data) || (data.neuralCreditsUsed is int && data.neuralCreditsUsed >= 0 && data.neuralCreditsUsed <= 1000000))
+        && (!('lastActive' in data) || (data.lastActive is string && data.lastActive.size() <= 100))
+        && (!('churnRisk' in data) || data.churnRisk in ['low', 'moderate', 'high'])
+        && (!('hardwareStatus' in data) || (
+          data.hardwareStatus is map
+          && data.hardwareStatus.keys().hasAll(['rigScore', 'bottleneck', 'fpsTargetMet'])
+          && data.hardwareStatus.keys().hasOnly(['rigScore', 'bottleneck', 'fpsTargetMet'])
+          && data.hardwareStatus.rigScore is int && data.hardwareStatus.rigScore >= 0 && data.hardwareStatus.rigScore <= 100
+          && data.hardwareStatus.bottleneck is string && data.hardwareStatus.bottleneck.size() <= 200
+          && data.hardwareStatus.fpsTargetMet is bool
+        ))
+        && (!('metrics' in data) || (
+          data.metrics is map
+          && data.metrics.keys().hasAll(['aimDiscipline', 'positioning', 'cooldownDiscipline', 'reactionLatencyMs', 'vodReviewsCompleted'])
+          && data.metrics.keys().hasOnly(['aimDiscipline', 'positioning', 'cooldownDiscipline', 'reactionLatencyMs', 'vodReviewsCompleted'])
+          && data.metrics.aimDiscipline is int && data.metrics.aimDiscipline >= 0 && data.metrics.aimDiscipline <= 100
+          && data.metrics.positioning is int && data.metrics.positioning >= 0 && data.metrics.positioning <= 100
+          && data.metrics.cooldownDiscipline is int && data.metrics.cooldownDiscipline >= 0 && data.metrics.cooldownDiscipline <= 100
+          && data.metrics.reactionLatencyMs is int && data.metrics.reactionLatencyMs >= 10 && data.metrics.reactionLatencyMs <= 2000
+          && data.metrics.vodReviewsCompleted is int && data.metrics.vodReviewsCompleted >= 0 && data.metrics.vodReviewsCompleted <= 100000
+        ))
         && (!('coachAssessment' in data) || (data.coachAssessment is string && data.coachAssessment.size() <= 2000))
+        && (!('recommendedAction' in data) || (data.recommendedAction is string && data.recommendedAction.size() <= 2000))
+        && (!('trainingTasksAssigned' in data) || (data.trainingTasksAssigned is int && data.trainingTasksAssigned >= 0 && data.trainingTasksAssigned <= 1000))
+        && (!('trainingTasksCompleted' in data) || (data.trainingTasksCompleted is int && data.trainingTasksCompleted >= 0 && data.trainingTasksCompleted <= 1000))
+        && (!('joinedDate' in data) || (data.joinedDate is string && data.joinedDate.size() <= 50))
+        && (!('progressionHistory' in data) || (
+          data.progressionHistory is list && data.progressionHistory.size() <= 30
+          && (data.progressionHistory.size() == 0 || data.progressionHistory[0] is map)
+        ))
+        && (!('assignedTasks' in data) || (
+          data.assignedTasks is list && data.assignedTasks.size() <= 30
+          && (data.assignedTasks.size() == 0 || data.assignedTasks[0] is map)
+        ))
+        && (!('recentActivity' in data) || (
+          data.recentActivity is list && data.recentActivity.size() <= 30
+          && (data.recentActivity.size() == 0 || data.recentActivity[0] is map)
+        ))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClipTelemetry(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'timestamp_utc', 'pipeline', 'handle', 'game',
+          'youtube_video_id', 'youtube_url', 'privacy_status', 'title',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'timestamp_utc', 'event', 'pipeline', 'handle', 'game',
+          'youtube_video_id', 'youtube_url', 'privacy_status', 'source_file',
+          'source_sha256', 'source_resolution', 'ffmpeg_9x16_converted',
+          'gemini_model', 'title', 'description', 'tags', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.timestamp_utc is string && data.timestamp_utc.size() > 0 && data.timestamp_utc.size() <= 64
+        && (!('event' in data) || data.event in ['short_uploaded', 'short_promoted_public'])
+        && data.pipeline is string && data.pipeline.size() > 0 && data.pipeline.size() <= 64
+        && data.handle is string && data.handle.size() > 0 && data.handle.size() <= 64
+        && data.game is string && data.game.size() > 0 && data.game.size() <= 100
+        && data.youtube_video_id is string && data.youtube_video_id.size() > 0 && data.youtube_video_id.size() <= 32
+        && data.youtube_url is string && data.youtube_url.size() <= 240 && data.youtube_url.matches('^https://.+')
+        && data.privacy_status in ['public', 'unlisted', 'private']
+        && (!('source_file' in data) || (data.source_file is string && data.source_file.size() <= 200))
+        && (!('source_sha256' in data) || (data.source_sha256 is string && data.source_sha256.size() <= 128))
+        && (!('source_resolution' in data) || (data.source_resolution is string && data.source_resolution.size() <= 32))
+        && (!('ffmpeg_9x16_converted' in data) || data.ffmpeg_9x16_converted is bool)
+        && (!('gemini_model' in data) || (data.gemini_model is string && data.gemini_model.size() <= 64))
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && (!('tags' in data) || (
+          data.tags is list && data.tags.size() <= 15
+          && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40))
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTwitchConfig(data) {
+      return data.keys().hasAll(['userId', 'watchedLogins', 'vesselsCount', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'watchedLogins', 'discordRoleId', 'chronicleDriveFolderId', 'vesselsCount', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.watchedLogins is list && data.watchedLogins.size() <= 10
+        && (data.watchedLogins.size() == 0 || (data.watchedLogins[0] is string && data.watchedLogins[0].size() > 0 && data.watchedLogins[0].size() <= 30))
+        && (!('discordRoleId' in data) || (data.discordRoleId is string && data.discordRoleId.size() <= 22 && data.discordRoleId.matches('^[0-9]*$')))
+        && (!('chronicleDriveFolderId' in data) || (data.chronicleDriveFolderId is string && data.chronicleDriveFolderId.size() <= 128))
+        && data.vesselsCount is int && data.vesselsCount >= 0 && data.vesselsCount <= 1000000
         && data.updatedAt is timestamp;
     }
 
     // 4. Secure Path Match Definitions
     match /users/{userId} {
-      allow get: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false; // Block user profile directory enumeration
-      allow create: if isOwner(userId)
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
         && isValidUser(incoming())
-        && incoming().uid == userId;
-      allow update: if isOwner(userId)
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!('tier' in incoming()) || incoming().tier == 'recruit')
+        && (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus == 'free')
+        && (!('neuralCredits' in incoming()) || incoming().neuralCredits <= 5)
+        && (!('billingCycle' in incoming()) || incoming().billingCycle == 'monthly');
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
         && isValidUser(incoming())
-        && incoming().uid == userId;
+        && incoming().uid == userId
+        && incoming().uid == existing().uid
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update UI preferences (billing/entitlement fields are server-only)
+          incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'updatedAt']) ||
+          // Action: Update profile display name & preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferences', 'updatedAt'])
+        );
       allow delete: if false; // Disallow profile self-deletion to protect account record integrity
     }
 
     match /tasks/{taskId} {
-      allow get: if isSignedIn() && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(taskId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isVerifiedUser()
+        && isValidId(taskId)
         && isValidTask(incoming())
+        && incoming().id == taskId
         && incoming().userId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isValidId(taskId);
+        && (!('goalId' in incoming()) || getAfter(/databases/$(database)/documents/goals/$(incoming().goalId)).data.userId == request.auth.uid);
       allow update: if isVerifiedUser()
+        && isValidId(taskId)
+        && isValidTask(incoming())
         && existing().userId == request.auth.uid
-        && incoming().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isValidTask(incoming())
-        && isValidId(taskId)
         && (
-          // Terminal State Locking: completed tasks (progress == 100) are sync-locked
-          existing().progress != 100 && (
+          // Action: Link or unlink task to a strategic goal owned by the same user
+          (incoming().diff(existing()).affectedKeys().hasOnly(['goalId', 'updatedAt'])
+            && (!('goalId' in incoming())
+              || (('goalId' in existing()) && incoming().goalId == existing().goalId)
+              || get(/databases/$(database)/documents/goals/$(incoming().goalId)).data.userId == request.auth.uid)) ||
+          // Terminal State Locking: completed tasks (progress == 100) are sync-locked for core edits
+          (existing().progress != 100 && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'timeSpent', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'priority', 'game', 'progress', 'timeSpent', 'updatedAt'])
-          )
+          ))
         );
       allow delete: if isVerifiedUser()
+        && isValidId(taskId)
+        && existing().userId == request.auth.uid;
+    }
+
+    match /goals/{goalId} {
+      allow get: if isSignedIn() && isValidId(goalId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(goalId)
+        && isValidGoal(incoming())
+        && incoming().id == goalId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(goalId)
+        && isValidGoal(incoming())
         && existing().userId == request.auth.uid
-        && isValidId(taskId);
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['linkedTaskIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['linkedTaskIds', 'progress', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'targetDate', 'category', 'progress', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(goalId)
+        && existing().userId == request.auth.uid;
     }
 
     match /clinicMarkers/{markerId} {
-      allow get: if isSignedIn() && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(markerId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isVerifiedUser()
-        && isValidClinicMarker(incoming())
-        && incoming().userId == request.auth.uid
-        && incoming().createdAt == request.time
-        && isValidId(markerId);
-      allow update: if isVerifiedUser()
-        && existing().userId == request.auth.uid
-        && incoming().userId == request.auth.uid
-        && incoming().createdAt == existing().createdAt
-        && isValidClinicMarker(incoming())
         && isValidId(markerId)
+        && isValidClinicMarker(incoming())
+        && incoming().id == markerId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(markerId)
+        && isValidClinicMarker(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'timestamp', 'confidence', 'description']);
       allow delete: if isVerifiedUser()
-        && existing().userId == request.auth.uid
-        && isValidId(markerId);
+        && isValidId(markerId)
+        && existing().userId == request.auth.uid;
     }
 
     match /metaEntities/{entityId} {
-      allow get: if isSignedIn() && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(entityId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isVerifiedUser()
-        && isValidMetaEntity(incoming())
-        && incoming().userId == request.auth.uid
-        && incoming().createdAt == request.time
-        && isValidId(entityId);
-      allow update: if isVerifiedUser()
-        && existing().userId == request.auth.uid
-        && incoming().userId == request.auth.uid
-        && incoming().createdAt == existing().createdAt
-        && isValidMetaEntity(incoming())
         && isValidId(entityId)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'type', 'description', 'status', 'meta']);
-      allow delete: if isVerifiedUser()
+        && isValidMetaEntity(incoming())
+        && incoming().id == entityId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidMetaEntity(incoming())
         && existing().userId == request.auth.uid
-        && isValidId(entityId);
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'type', 'description', 'status', 'meta'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(entityId)
+        && existing().userId == request.auth.uid;
+    }
+
+    match /guides/{guideId} {
+      allow get: if isSignedIn() && isValidId(guideId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(guideId)
+        && isValidGuide(incoming())
+        && incoming().id == guideId
+        && incoming().userId == request.auth.uid
+        && incoming().verified == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(guideId)
+        && isValidGuide(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['upvotes', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'game', 'category', 'content', 'keySteps', 'tags', 'recommendedTier', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(guideId)
+        && existing().userId == request.auth.uid;
     }
 
     match /clients/{clientId} {
-      allow get: if isSignedIn() && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(clientId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isVerifiedUser()
+        && isValidId(clientId)
         && isValidCoachedClient(incoming())
+        && incoming().id == clientId
         && incoming().userId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isValidId(clientId);
+        && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
+        && isValidId(clientId)
+        && isValidCoachedClient(incoming())
         && existing().userId == request.auth.uid
-        && incoming().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isValidCoachedClient(incoming())
-        && isValidId(clientId)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['gamerTag', 'email', 'game', 'tier', 'status', 'syncEfficiency', 'coachAssessment', 'updatedAt']);
+        && (
+          // Action: Update telemetry metrics
+          incoming().diff(existing()).affectedKeys().hasOnly(['metrics', 'updatedAt']) ||
+          // Action: Toggle/add/delete assigned tasks
+          incoming().diff(existing()).affectedKeys().hasOnly(['assignedTasks', 'trainingTasksAssigned', 'trainingTasksCompleted', 'updatedAt']) ||
+          // Action: Log activity entry
+          incoming().diff(existing()).affectedKeys().hasOnly(['recentActivity', 'lastActive', 'updatedAt']) ||
+          // Action: Update coach notes & directives
+          incoming().diff(existing()).affectedKeys().hasOnly(['coachAssessment', 'recommendedAction', 'updatedAt']) ||
+          // Action: AI Assessment recalibration
+          incoming().diff(existing()).affectedKeys().hasOnly(['coachAssessment', 'recommendedAction', 'syncEfficiency', 'status', 'metrics', 'updatedAt']) ||
+          // Action: Batch status update
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'churnRisk', 'lastActive', 'updatedAt']) ||
+          // Action: Intervention - Churn nudge
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'churnRisk', 'lastActive', 'coachAssessment', 'assignedTasks', 'recentActivity', 'trainingTasksAssigned', 'updatedAt']) ||
+          // Action: Intervention - Rig preset
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'churnRisk', 'lastActive', 'hardwareStatus', 'coachAssessment', 'recentActivity', 'updatedAt']) ||
+          // Action: Intervention - Tier upgrade
+          incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'status', 'lastActive', 'coachAssessment', 'recentActivity', 'updatedAt']) ||
+          // Action: Full client profile edit
+          incoming().diff(existing()).affectedKeys().hasOnly(['gamerTag', 'name', 'email', 'game', 'tier', 'status', 'syncEfficiency', 'coachAssessment', 'recommendedAction', 'updatedAt'])
+        );
       allow delete: if isVerifiedUser()
+        && isValidId(clientId)
+        && existing().userId == request.auth.uid;
+    }
+
+    match /clipTelemetry/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidClipTelemetry(incoming())
+        && incoming().id == recordId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidClipTelemetry(incoming())
         && existing().userId == request.auth.uid
-        && isValidId(clientId);
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Promote staged clip to public visibility (promotion-only once public)
+          (incoming().diff(existing()).affectedKeys().hasOnly(['privacy_status', 'event', 'updatedAt'])
+            && (existing().privacy_status != 'public' || incoming().privacy_status == 'public')) ||
+          // Action: Update clip metadata
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'tags', 'game', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(recordId)
+        && existing().userId == request.auth.uid;
+    }
+
+    match /twitchConfigs/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false; // Block config enumeration
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidTwitchConfig(incoming())
+        && incoming().userId == userId
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidTwitchConfig(incoming())
+        && incoming().userId == userId
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'watchedLogins', 'discordRoleId', 'chronicleDriveFolderId', 'vesselsCount', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
     }
   }
 }

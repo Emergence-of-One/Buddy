@@ -43,6 +43,7 @@ export type Tab =
   | 'locker'
   | 'scene'
   | 'crosspost'
+  | 'twitch'
   | 'clientbase'
   | 'rig'
   | 'drive'
@@ -467,14 +468,34 @@ export interface AppUser {
 }
 
 export type ExportFrequency = '15m' | '1h' | '6h' | '12h' | '24h' | 'weekly';
+export type ExportDatasetScope = 'tasks' | 'tasks_and_clinic' | 'full_telemetry';
 
-export interface AutomatedDriveExportConfig {
-  enabled: boolean;
+export interface DriveExportPreset {
+  id: string;
+  name: string;
+  description: string;
+  badge?: string;
+  isBuiltIn?: boolean;
   frequency: ExportFrequency;
   includeCompleted: boolean;
   includeSyncEfficiency: boolean;
   autoUploadToDrive: boolean;
   destinationFolder: string;
+  fileNamePrefix: string;
+  datasetScope: ExportDatasetScope;
+  createdAt?: string;
+}
+
+export interface AutomatedDriveExportConfig {
+  enabled: boolean;
+  activePresetId?: string;
+  frequency: ExportFrequency;
+  includeCompleted: boolean;
+  includeSyncEfficiency: boolean;
+  autoUploadToDrive: boolean;
+  destinationFolder: string;
+  fileNamePrefix?: string;
+  datasetScope?: ExportDatasetScope;
   lastExportAt: string | null;
   lastExportStatus: 'success' | 'failed' | 'idle' | 'auth_required';
   lastExportFileName?: string;
@@ -493,16 +514,21 @@ export interface DriveExportLogItem {
   webViewLink?: string;
   fileSize?: string;
   error?: string;
-  trigger: 'automated_schedule' | 'manual_test';
+  trigger: 'automated_schedule' | 'manual_test' | 'quick_preset' | 'json_backup';
+  presetName?: string;
+  destinationFolder?: string;
 }
 
 export const DEFAULT_AUTOMATED_EXPORT_CONFIG: AutomatedDriveExportConfig = {
   enabled: false,
+  activePresetId: 'preset_hourly_standard',
   frequency: '1h',
   includeCompleted: true,
   includeSyncEfficiency: true,
   autoUploadToDrive: true,
-  destinationFolder: 'Sensei_Training_Progress',
+  destinationFolder: 'Buddy_Sensei_Backups/Hourly_Sync',
+  fileNamePrefix: 'Sensei_Training_Progress',
+  datasetScope: 'tasks',
   lastExportAt: null,
   lastExportStatus: 'idle',
   totalExportRuns: 0

@@ -3,8 +3,8 @@ import {
   Zap, Layers, Cpu, Plus, Sparkles, Check, Trash2, Sliders, Play, Pause, RotateCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { collection, query, where, getDocs, doc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { collection, query, where, orderBy, limit, getDocs, doc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
 
 interface Character {
   id: string;
@@ -84,7 +84,7 @@ const PRESET_CHARACTERS: Character[] = [
 ];
 
 export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }) => {
-  const isLocalOrPublic = !currentUserUid || currentUserUid === 'public_guest' || currentUserUid.startsWith('sandbox_') || currentUserUid.startsWith('local_');
+  const isLocalOrPublic = !currentUserUid || currentUserUid === 'public_guest' || currentUserUid.startsWith('sandbox_') || currentUserUid.startsWith('local_') || !isCloudUser(auth.currentUser);
   const [characters, setCharacters] = useState<Character[]>(PRESET_CHARACTERS);
   const [selectedChar, setSelectedChar] = useState<Character>(PRESET_CHARACTERS[0]);
   const [loading, setLoading] = useState(false);
@@ -167,7 +167,9 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
         const qEntity = query(
           collection(db, 'metaEntities'),
           where('userId', '==', currentUserUid),
-          where('type', '==', 'Character')
+          where('type', '==', 'Character'),
+          orderBy('createdAt', 'desc'),
+          limit(50)
         );
         const querySnapshot = await getDocs(qEntity);
         if (!active) return;
@@ -223,7 +225,11 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
 
         setCharacters([...PRESET_CHARACTERS, ...customList]);
       } catch (err) {
-        console.error("Failed to resolve custom Character logs:", err);
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'metaEntities');
+        } catch (loggedErr) {
+          console.error("Failed to resolve custom Character logs:", loggedErr);
+        }
       } finally {
         if (active) {
           setLoading(false);
@@ -654,17 +660,20 @@ export const CylinderCatalogue = ({ currentUserUid }: { currentUserUid: string }
 
     const charId = "e_" + Math.random().toString(36).substring(2, 11);
     
-    // Package color, class-type, style, and stats into description formatted block
-    const formattedDesc = `${newDesc} || [CONFIG_BLOCK: Color:${newColor};Class:${newClass};Style:${newStyle};Stats:S${secStat},Y${syncStat},P${precStat},W${powerStat}]`;
+    const safeName = newName.trim().slice(0, 200);
+    const safeGame = newGame.trim().slice(0, 100);
+    const configSuffix = ` || [CONFIG_BLOCK: Color:${newColor};Class:${newClass};Style:${newStyle};Stats:S${secStat},Y${syncStat},P${precStat},W${powerStat}]`;
+    const maxDescLen = Math.max(0, 1000 - configSuffix.length);
+    const formattedDesc = `${newDesc.trim().slice(0, maxDescLen)}${configSuffix}`.slice(0, 1000);
 
     const newCharEntity = {
       id: charId,
       userId: currentUserUid,
-      title: newName,
+      title: safeName,
       type: "Character",
       description: formattedDesc,
       status: "Synced" as const,
-      meta: newGame,
+      meta: safeGame,
       createdAt: serverTimestamp()
     };
 

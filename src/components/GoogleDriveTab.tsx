@@ -16,7 +16,10 @@ import {
   Download,
   ShieldCheck,
   Clock,
-  Calendar
+  Calendar,
+  Layers,
+  Zap,
+  Check
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User } from 'firebase/auth';
@@ -25,7 +28,8 @@ import {
   UserSubscriptionTier, 
   TrainingTask, 
   AutomatedDriveExportConfig, 
-  DriveExportLogItem 
+  DriveExportLogItem,
+  DriveExportPreset
 } from '../types';
 import { 
   googleSignInWithDrive, 
@@ -39,7 +43,8 @@ import {
 import { 
   getFrequencyReadable, 
   getNextScheduledExportDate, 
-  formatTimeUntilNextExport 
+  formatTimeUntilNextExport,
+  getDatasetScopeLabel
 } from '../lib/taskExportUtils';
 
 interface GoogleDriveTabProps {
@@ -50,6 +55,9 @@ interface GoogleDriveTabProps {
   onOpenSenseiPass?: () => void;
   onOpenAutomatedExportModal?: () => void;
   automatedExportConfig?: AutomatedDriveExportConfig;
+  exportPresets?: DriveExportPreset[];
+  onApplyExportPreset?: (preset: DriveExportPreset) => void;
+  onQuickBackupPreset?: (preset: DriveExportPreset, tokenOverride?: string | null) => Promise<{ success: boolean; fileName?: string; webViewLink?: string; error?: string }>;
   exportHistory?: DriveExportLogItem[];
   onTriggerExportNow?: () => void;
 }
@@ -81,6 +89,9 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
   onOpenSenseiPass,
   onOpenAutomatedExportModal,
   automatedExportConfig,
+  exportPresets = [],
+  onApplyExportPreset,
+  onQuickBackupPreset,
   exportHistory = [],
   onTriggerExportNow
 }) => {
@@ -98,6 +109,7 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isAuthenticating, setIsAuthenticating] = useState<boolean>(false);
+  const [runningPresetId, setRunningPresetId] = useState<string | null>(null);
 
   // Modal States
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
@@ -201,6 +213,41 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
       setError(msg || 'Google Drive authentication failed.');
     } finally {
       setIsAuthenticating(false);
+    }
+  };
+
+  const handleQuickPresetClick = async (preset: DriveExportPreset) => {
+    if (!onQuickBackupPreset) return;
+    setError(null);
+    setRunningPresetId(preset.id);
+
+    try {
+      let token = accessToken || getCachedDriveToken();
+      if (!token) {
+        setIsAuthenticating(true);
+        try {
+          const authRes = await googleSignInWithDrive();
+          token = authRes.accessToken;
+          setAccessToken(token);
+        } finally {
+          setIsAuthenticating(false);
+        }
+      }
+
+      const res = await onQuickBackupPreset(preset, token);
+      if (res.success) {
+        showToast(`CSV preset "${preset.name}" backed up to Google Drive ("${res.fileName}")!`);
+        if (token) {
+          loadFiles(token, searchQuery);
+        }
+      } else {
+        setError(res.error || `Failed to upload preset "${preset.name}" to Google Drive.`);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg || 'Google Drive quick backup failed.');
+    } finally {
+      setRunningPresetId(null);
     }
   };
 
@@ -470,13 +517,23 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
                 <span className="text-xs font-mono font-bold text-white uppercase tracking-wider">
                   Automated Training Progress CSV Sync
                 </span>
-                <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase border ${
-                  userTier === 'recruit' 
-                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30' 
-                    : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
-                }`}>
-                  {userTier === 'recruit' ? 'Pro / Syndicate Pass Required' : `${userTier.toUpperCase()} PASS`}
-                </span>
+                {userTier === 'recruit' && onOpenSenseiPass ? (
+                  <button
+                    type="button"
+                    onClick={onOpenSenseiPass}
+                    className="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase border bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/30 cursor-pointer transition-colors"
+                  >
+                    Pro / Syndicate Scheduler
+                  </button>
+                ) : (
+                  <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase border ${
+                    userTier === 'recruit' 
+                      ? 'bg-amber-500/10 text-amber-400 border-amber-500/30' 
+                      : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                  }`}>
+                    {userTier === 'recruit' ? 'Pro / Syndicate Pass Required' : `${userTier.toUpperCase()} PASS`}
+                  </span>
+                )}
                 {automatedExportConfig?.enabled ? (
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-bold uppercase flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
@@ -544,19 +601,109 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
               id="btn-open-auto-export-modal-drive"
               type="button"
               onClick={() => {
-                if (userTier === 'recruit' && onOpenSenseiPass) {
-                  onOpenSenseiPass();
-                } else {
-                  onOpenAutomatedExportModal?.();
-                }
+                onOpenAutomatedExportModal?.();
               }}
               className="px-4 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 text-xs font-mono uppercase font-black rounded-xl transition-all shadow-md shadow-cyan-500/20 flex items-center gap-1.5 cursor-pointer"
             >
               <Calendar size={13} />
-              <span>Configure Schedule</span>
+              <span>Configure Presets & Schedule</span>
             </button>
           </div>
         </div>
+
+        {/* QUICK CSV BACKUP PRESET STRIP */}
+        {exportPresets.length > 0 && (
+          <div className="mt-5 pt-5 border-t border-slate-800/80 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-mono font-bold text-slate-200 uppercase tracking-wider">
+                <Layers size={14} className="text-cyan-400" />
+                <span>Quick CSV Backup Presets</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400">
+                1-click direct CSV upload to your preset Google Drive folder
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {exportPresets.map((preset) => {
+                const isActive = automatedExportConfig?.activePresetId === preset.id;
+                const isRunning = runningPresetId === preset.id;
+
+                return (
+                  <div
+                    key={preset.id}
+                    className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
+                      isActive
+                        ? 'bg-cyan-500/10 border-cyan-500/50'
+                        : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-xs font-mono font-bold truncate ${isActive ? 'text-cyan-300' : 'text-white'}`}>
+                          {preset.name}
+                        </span>
+                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-cyan-300 uppercase shrink-0">
+                          {preset.frequency}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1 line-clamp-2 leading-snug">
+                        {preset.description}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px] font-mono text-slate-400">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
+                          {getDatasetScopeLabel(preset.datasetScope)}
+                        </span>
+                        <span className="truncate max-w-[165px]" title={preset.destinationFolder}>
+                          /{preset.destinationFolder}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-2 border-t border-slate-800/70">
+                      {onApplyExportPreset && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onApplyExportPreset(preset);
+                            showToast(`Preset "${preset.name}" applied to automated schedule.`);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase transition-all cursor-pointer flex items-center gap-1 ${
+                            isActive
+                              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                              : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800'
+                          }`}
+                        >
+                          {isActive && <Check size={10} />}
+                          <span>{isActive ? 'Active' : 'Use Preset'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={runningPresetId !== null}
+                        onClick={() => handleQuickPresetClick(preset)}
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[10px] font-mono font-black uppercase transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1"
+                      >
+                        {isRunning ? (
+                          <>
+                            <RefreshCw size={11} className="animate-spin" />
+                            <span>Backing up...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Zap size={11} />
+                            <span>Backup CSV Now</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* UNIFIED FILE EXPLORER (Zero Blocking Gates) */}

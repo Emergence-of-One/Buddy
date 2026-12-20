@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   Shield, Activity, Database, Zap, AlertTriangle, Search,
   RefreshCw, Cpu, Link, ExternalLink, Box,
@@ -8,7 +8,7 @@ import {
   ChevronLeft, ChevronRight, Sun, Moon,
   TrendingUp, Crown, Sparkles, Flame, Check, Users,
   PanelLeftClose, PanelLeftOpen, Menu, X,
-  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy, LogIn
+  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy, LogIn, Radio
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -20,13 +20,17 @@ import {
   collection, 
   query, 
   where, 
+  orderBy,
+  limit,
+  getCountFromServer,
   onSnapshot, 
   doc, 
   setDoc, 
+  deleteDoc,
   serverTimestamp,
   Unsubscribe 
 } from 'firebase/firestore';
-import { auth, db, configureAuthPersistence, clearRememberedCredentials } from './lib/firebase';
+import { auth, db, configureAuthPersistence, clearRememberedCredentials, handleFirestoreError, OperationType } from './lib/firebase';
 import { setCachedDriveToken, getCachedDriveToken } from './lib/googleDrive';
 import { AuthScreen } from './components/AuthScreen';
 import { CylinderCatalogue } from './components/CylinderCatalogue';
@@ -49,6 +53,25 @@ import { LockerRoomTab } from './components/LockerRoomTab';
 import { CrossPostStudioTab } from './components/CrossPostStudioTab';
 import { VerificationTestsTab } from './components/VerificationTestsTab';
 import { TheSceneTab } from './components/TheSceneTab';
+import { TwitchIntegrationTab } from './components/TwitchIntegrationTab';
+import { NotificationsCenter } from './components/NotificationsCenter';
+import { ToastStack } from './components/ToastStack';
+import {
+  type AppAlert,
+  type NotifyOptions,
+  LAST_DIGEST_KEY,
+  MAX_STORED_ALERTS,
+  loadStoredAlerts,
+  saveStoredAlerts,
+  createAlertId,
+  inferAlertCategory,
+  inferAlertSeverity,
+  defaultTitleForCategory,
+  shouldShowLiveToast,
+  getDigestIntervalMs,
+  playSubtleAlertTone,
+  sendOptionalBrowserNotification,
+} from './lib/notifications';
 import { 
   AppSettings, 
   ThemeOption,
@@ -62,12 +85,16 @@ import {
   UserSubscriptionTier,
   AutomatedDriveExportConfig,
   DEFAULT_AUTOMATED_EXPORT_CONFIG,
-  DriveExportLogItem
+  DriveExportLogItem,
+  DriveExportPreset
 } from './types';
 import {
   executeTaskDriveExport,
-  getFrequencyIntervalMs
+  getFrequencyIntervalMs,
+  BUILT_IN_EXPORT_PRESETS,
+  applyPresetToExportConfig
 } from './lib/taskExportUtils';
+import { googleSignInWithDrive } from './lib/googleDrive';
 
 // --- Mock Data ---
 const DEFAULT_TASKS: TrainingTask[] = [
@@ -77,9 +104,38 @@ const DEFAULT_TASKS: TrainingTask[] = [
 ];
 
 const DEFAULT_CLINIC_MARKERS: ClinicMarker[] = [
-  { id: "m1_default", type: "Precision Weave", timestamp: "04:22", confidence: 0.98, description: "Frame-perfect input synchronization detected." },
-  { id: "m2_default", type: "Gap Jump", timestamp: "12:15", confidence: 0.85, description: "Midtown right-side bypass executed successfully." },
-  { id: "m3_default", type: "Lore Extraction", timestamp: "01:05", confidence: 1.0, description: "Hidden text fragment decoded successfully." }
+  {
+    id: "m_cb2077",
+    type: "CB2077-001 Mirror Crash",
+    timestamp: "00:35",
+    confidence: 0.99,
+    description: "Quick Resume VRAM heap deadlock during Brain Wash bridge Kabayan Foods scene (6:09 AM UTC). Photo Mode save conflict detected.",
+    category: "cooldown"
+  },
+  {
+    id: "m_hexakill",
+    type: "Midtown Hexakill",
+    timestamp: "04:22",
+    confidence: 0.98,
+    description: "Midtown right-side high-ground 45° flank by Psylocke/Thor. Gamma Overdrive timing synchronization.",
+    category: "crosshair"
+  },
+  {
+    id: "m2_default",
+    type: "Gap Jump",
+    timestamp: "12:15",
+    confidence: 0.85,
+    description: "Midtown central choke bypass executed successfully.",
+    category: "positioning"
+  },
+  {
+    id: "m3_default",
+    type: "Neural Stability Drop",
+    timestamp: "18:40",
+    confidence: 0.92,
+    description: "Response latency exceeded 12ms threshold during heavy teamfight.",
+    category: "audio_sync"
+  }
 ];
 
 const DEFAULT_META_ENTITIES: Entity[] = [
@@ -375,23 +431,178 @@ const App = () => {
     return 5;
   });
   const [realClientCount, setRealClientCount] = useState<number>(0);
-  const [proToast, setProToast] = useState<string | null>(null);
+  const [alerts, setAlerts] = useState<AppAlert[]>(() => loadStoredAlerts());
+  const [visibleToasts, setVisibleToasts] = useState<AppAlert[]>([]);
+  const [isAlertsOpen, setIsAlertsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing'>('appearance');
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const appSettingsRef = useRef<AppSettings>(appSettings);
+  useEffect(() => {
+    appSettingsRef.current = appSettings;
+  }, [appSettings]);
 
-  const showProNotification = (msg: string) => {
-    setProToast(msg);
-    setTimeout(() => setProToast(null), 3500);
-  };
+  useEffect(() => {
+    saveStoredAlerts(alerts);
+  }, [alerts]);
 
-  // Automated Google Drive CSV Export States (Pro / Syndicate Exclusive)
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+    };
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    const existing = toastTimersRef.current.get(id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      toastTimersRef.current.delete(id);
+    }
+    setVisibleToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToastOnly = useCallback(
+    (alert: AppAlert) => {
+      setVisibleToasts((prev) => [alert, ...prev.filter((t) => t.id !== alert.id)].slice(0, 3));
+      const prevTimer = toastTimersRef.current.get(alert.id);
+      if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+      const durationMs = alert.severity === 'error' || alert.severity === 'warning' ? 6000 : 4000;
+      const timerId = window.setTimeout(() => {
+        toastTimersRef.current.delete(alert.id);
+        setVisibleToasts((prev) => prev.filter((t) => t.id !== alert.id));
+      }, durationMs);
+      toastTimersRef.current.set(alert.id, timerId);
+    },
+    []
+  );
+
+  const pushNotification = useCallback(
+    (msg: string, options?: NotifyOptions) => {
+      const currentSettings = appSettingsRef.current;
+      const category = options?.category ?? inferAlertCategory(msg);
+      const severity = options?.severity ?? inferAlertSeverity(msg);
+      const title = options?.title ?? defaultTitleForCategory(category, severity);
+      const alert: AppAlert = {
+        id: createAlertId(),
+        title,
+        message: msg,
+        category,
+        severity,
+        timestampIso: new Date().toISOString(),
+        read: false,
+        source: options?.source,
+      };
+      setAlerts((prev) => [alert, ...prev].slice(0, MAX_STORED_ALERTS));
+      if (shouldShowLiveToast(currentSettings, category, severity, options?.forceToast)) {
+        showToastOnly(alert);
+        playSubtleAlertTone(currentSettings, severity);
+        sendOptionalBrowserNotification(alert);
+      }
+    },
+    [showToastOnly]
+  );
+
+  const showProNotification = useCallback(
+    (msg: string) => {
+      pushNotification(msg);
+    },
+    [pushNotification]
+  );
+
+  const handleMarkAlertRead = useCallback((id: string) => {
+    setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)));
+  }, []);
+
+  const handleMarkAllAlertsRead = useCallback(() => {
+    setAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
+  }, []);
+
+  const handleDismissAlert = useCallback(
+    (id: string) => {
+      dismissToast(id);
+      setAlerts((prev) => prev.filter((a) => a.id !== id));
+    },
+    [dismissToast]
+  );
+
+  const handleClearAllAlerts = useCallback(() => {
+    toastTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    toastTimersRef.current.clear();
+    setVisibleToasts([]);
+    setAlerts([]);
+  }, []);
+
+  const handleTriggerDigest = useCallback(() => {
+    const unread = alerts.filter((a) => !a.read);
+    if (unread.length === 0) return;
+    const summaryAlert: AppAlert = {
+      id: createAlertId(),
+      title: 'Alert Digest',
+      message: `${unread.length} unread alert${unread.length === 1 ? '' : 's'} queued — latest: ${unread[0].message}`,
+      category: 'info',
+      severity: unread.some((a) => a.severity === 'error')
+        ? 'error'
+        : unread.some((a) => a.severity === 'warning')
+          ? 'warning'
+          : 'info',
+      timestampIso: new Date().toISOString(),
+      read: true,
+      source: 'Digest',
+    };
+    showToastOnly(summaryAlert);
+    try {
+      localStorage.setItem(LAST_DIGEST_KEY, new Date().toISOString());
+    } catch {
+      // Ignore storage error
+    }
+  }, [alerts, showToastOnly]);
+
+  // Scheduled digest check when hourly or daily alert frequency is selected
+  useEffect(() => {
+    const intervalMs = getDigestIntervalMs(appSettings.digestFrequency);
+    if (!intervalMs) return;
+    const checkDigest = () => {
+      const unreadCount = alerts.filter((a) => !a.read).length;
+      if (unreadCount === 0) return;
+      let lastMs = 0;
+      try {
+        const raw = localStorage.getItem(LAST_DIGEST_KEY);
+        if (raw) lastMs = Date.parse(raw) || 0;
+      } catch {
+        // Ignore storage error
+      }
+      if (Date.now() - lastMs >= intervalMs) {
+        handleTriggerDigest();
+      }
+    };
+    const timer = window.setInterval(checkDigest, 60000);
+    return () => window.clearInterval(timer);
+  }, [appSettings.digestFrequency, alerts, handleTriggerDigest]);
+
+  // Automated Google Drive CSV Export States & Presets
   const [isAutomatedExportModalOpen, setIsAutomatedExportModalOpen] = useState(false);
   const [automatedExportConfig, setAutomatedExportConfig] = useState<AutomatedDriveExportConfig>(() => {
     try {
       const saved = localStorage.getItem('sensei_drive_export_config');
-      return saved ? JSON.parse(saved) : DEFAULT_AUTOMATED_EXPORT_CONFIG;
+      return saved ? { ...DEFAULT_AUTOMATED_EXPORT_CONFIG, ...JSON.parse(saved) } : DEFAULT_AUTOMATED_EXPORT_CONFIG;
     } catch {
       return DEFAULT_AUTOMATED_EXPORT_CONFIG;
     }
   });
+  const [customExportPresets, setCustomExportPresets] = useState<DriveExportPreset[]>(() => {
+    try {
+      const saved = localStorage.getItem('sensei_drive_export_presets');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const exportPresets = useMemo<DriveExportPreset[]>(
+    () => [...BUILT_IN_EXPORT_PRESETS, ...customExportPresets],
+    [customExportPresets]
+  );
+
   const [exportHistory, setExportHistory] = useState<DriveExportLogItem[]>(() => {
     try {
       const saved = localStorage.getItem('sensei_drive_export_history');
@@ -408,6 +619,51 @@ const App = () => {
     } catch {
       // ignore
     }
+  };
+
+  const handleSaveCustomPreset = (
+    presetInput: Omit<DriveExportPreset, 'id' | 'isBuiltIn' | 'createdAt'>
+  ): DriveExportPreset => {
+    const newPreset: DriveExportPreset = {
+      ...presetInput,
+      id: 'preset_custom_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      isBuiltIn: false,
+      createdAt: new Date().toISOString(),
+    };
+    setCustomExportPresets(prev => {
+      const updated = [newPreset, ...prev];
+      try {
+        localStorage.setItem('sensei_drive_export_presets', JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+    return newPreset;
+  };
+
+  const handleDeleteCustomPreset = (presetId: string) => {
+    setCustomExportPresets(prev => {
+      const updated = prev.filter(p => p.id !== presetId);
+      try {
+        localStorage.setItem('sensei_drive_export_presets', JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+    if (automatedExportConfig.activePresetId === presetId) {
+      handleUpdateExportConfig({
+        ...automatedExportConfig,
+        activePresetId: undefined,
+      });
+    }
+    showProNotification('Removed custom export preset.');
+  };
+
+  const handleApplyExportPreset = (preset: DriveExportPreset) => {
+    const updated = applyPresetToExportConfig(automatedExportConfig, preset);
+    handleUpdateExportConfig(updated);
   };
 
   const handleAddExportHistoryItem = (item: DriveExportLogItem) => {
@@ -431,13 +687,81 @@ const App = () => {
     }
   };
 
-  const handleTriggerAutomatedExportNow = async () => {
-    if (userTier === 'recruit') {
-      setIsSenseiPassOpen(true);
-      return;
+  const handleQuickBackupPreset = async (
+    preset: DriveExportPreset,
+    tokenOverride?: string | null
+  ): Promise<{ success: boolean; fileName?: string; webViewLink?: string; error?: string }> => {
+    const updatedConfig = applyPresetToExportConfig(automatedExportConfig, preset);
+    handleUpdateExportConfig(updatedConfig);
+
+    const token = tokenOverride || getCachedDriveToken();
+    const res = await executeTaskDriveExport(
+      tasks,
+      updatedConfig,
+      token,
+      'quick_preset',
+      {
+        clinicMarkers,
+        entities,
+        presetName: preset.name,
+      }
+    );
+    handleAddExportHistoryItem(res.logItem);
+
+    if (res.success) {
+      handleUpdateExportConfig({
+        ...updatedConfig,
+        lastExportAt: res.logItem.timestamp,
+        lastExportStatus: 'success',
+        lastExportFileName: res.logItem.fileName,
+        lastExportFileId: res.logItem.fileId,
+        lastExportWebViewLink: res.logItem.webViewLink,
+        totalExportRuns: (updatedConfig.totalExportRuns || 0) + 1,
+      });
+      showProNotification(`Quick CSV backup "${res.logItem.fileName}" synced to Google Drive (${preset.name})!`);
+      return {
+        success: true,
+        fileName: res.logItem.fileName,
+        webViewLink: res.logItem.webViewLink,
+      };
+    } else {
+      handleUpdateExportConfig({
+        ...updatedConfig,
+        lastExportStatus: 'failed',
+      });
+      showProNotification(res.error || 'Quick CSV backup failed. Please link Google Drive.');
+      return {
+        success: false,
+        error: res.error,
+      };
     }
-    const token = getCachedDriveToken();
-    const res = await executeTaskDriveExport(tasks, automatedExportConfig, token, 'manual_test');
+  };
+
+  const handleTriggerAutomatedExportNow = async () => {
+    let token = getCachedDriveToken();
+    if (!token) {
+      try {
+        const authRes = await googleSignInWithDrive();
+        token = authRes.accessToken;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Google Drive authentication canceled.';
+        showProNotification(msg);
+        return;
+      }
+    }
+
+    const activePreset = exportPresets.find(p => p.id === automatedExportConfig.activePresetId);
+    const res = await executeTaskDriveExport(
+      tasks,
+      automatedExportConfig,
+      token,
+      'manual_test',
+      {
+        clinicMarkers,
+        entities,
+        presetName: activePreset?.name || 'Active Config',
+      }
+    );
     handleAddExportHistoryItem(res.logItem);
     if (res.success) {
       handleUpdateExportConfig({
@@ -449,7 +773,7 @@ const App = () => {
         lastExportWebViewLink: res.logItem.webViewLink,
         totalExportRuns: (automatedExportConfig.totalExportRuns || 0) + 1
       });
-      showProNotification(`Automated export "${res.logItem.fileName}" uploaded to Google Drive!`);
+      showProNotification(`CSV backup "${res.logItem.fileName}" uploaded to Google Drive!`);
     } else {
       handleUpdateExportConfig({
         ...automatedExportConfig,
@@ -476,7 +800,18 @@ const App = () => {
       if (now - lastExportMs >= intervalMs) {
         console.log("[AutomatedDriveExport] Scheduled export interval triggered. Running export...");
         const token = getCachedDriveToken();
-        const res = await executeTaskDriveExport(tasks, automatedExportConfig, token, 'automated_schedule');
+        const activePreset = exportPresets.find(p => p.id === automatedExportConfig.activePresetId);
+        const res = await executeTaskDriveExport(
+          tasks,
+          automatedExportConfig,
+          token,
+          'automated_schedule',
+          {
+            clinicMarkers,
+            entities,
+            presetName: activePreset?.name,
+          }
+        );
         handleAddExportHistoryItem(res.logItem);
 
         if (res.success) {
@@ -504,7 +839,9 @@ const App = () => {
 
     const timer = setInterval(checkAndRunExport, 30000);
     return () => clearInterval(timer);
-  }, [userTier, automatedExportConfig, tasks]);
+  }, [userTier, automatedExportConfig, tasks, clinicMarkers, entities, exportPresets, showProNotification]);
+
+  const [anomalySeverityFilter, setAnomalySeverityFilter] = useState<'All' | 'Critical' | 'Warning' | 'Info'>('All');
 
   const handleAutoRemediateAnomalies = () => {
     if (userTier === 'recruit') {
@@ -512,13 +849,26 @@ const App = () => {
       return;
     }
     setAnomalies(prev => prev.map(a => ({ ...a, resolved: true })));
-    showProNotification("Sensei Pro Auto-Remediation: All active anomalies resolved via AI script!");
+    pushNotification("All active anomalies resolved via automated remediation.", {
+      title: 'Anomalies Resolved',
+      category: 'anomaly',
+      severity: 'success',
+      source: 'Sensei Pro',
+    });
   };
 
   const handleResolveAnomaly = (id: string) => {
+    const target = anomalies.find(a => a.id === id);
     setAnomalies(prev =>
       prev.map(a => (a.id === id ? { ...a, resolved: true } : a))
     );
+    if (target && !target.resolved) {
+      pushNotification(`Resolved: ${target.title}`, {
+        title: 'Anomaly Cleared',
+        category: 'anomaly',
+        severity: 'success',
+      });
+    }
   };
 
   const handleCreateTaskFromModal = async (taskData: Omit<TrainingTask, 'id'>) => {
@@ -555,6 +905,69 @@ const App = () => {
         const filtered = prev.filter(t => t.id !== taskId);
         return [...filtered, { ...taskData, id: taskId }];
       });
+    }
+  };
+
+  const handleAddClinicMarker = async (markerInput: Omit<ClinicMarker, 'id'>) => {
+    const markerId = 'm_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+    const sanitizedMarker: ClinicMarker = {
+      id: markerId,
+      type: markerInput.type.trim().slice(0, 200) || 'Telemetry Marker',
+      timestamp: markerInput.timestamp.trim().slice(0, 50) || '00:00',
+      confidence: Math.min(1, Math.max(0, Number(markerInput.confidence) || 0.9)),
+      description: markerInput.description.trim().slice(0, 1000) || 'Custom VOD telemetry annotation.',
+      ...(markerInput.author ? { author: markerInput.author } : {}),
+      ...(markerInput.category ? { category: markerInput.category } : {}),
+    };
+
+    setClinicMarkers(prev => {
+      const filtered = prev.filter(m => m.id !== markerId);
+      return [...filtered, sanitizedMarker];
+    });
+
+    if (!user || user.uid.startsWith('sandbox_') || user.uid.startsWith('local_')) {
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, 'clinicMarkers', markerId), {
+        id: markerId,
+        userId: user.uid,
+        type: sanitizedMarker.type,
+        timestamp: sanitizedMarker.timestamp,
+        confidence: sanitizedMarker.confidence,
+        description: sanitizedMarker.description,
+        createdAt: serverTimestamp()
+      });
+    } catch (e) {
+      try {
+        handleFirestoreError(e, OperationType.CREATE, `clinicMarkers/${markerId}`);
+      } catch (loggedErr) {
+        console.warn("Clinic marker stored locally (cloud sync skipped):", loggedErr);
+        showProNotification("Saved marker locally. Verify your email or sign in to sync markers to cloud.");
+      }
+    }
+  };
+
+  const handleDeleteClinicMarker = async (markerId: string) => {
+    setClinicMarkers(prev => prev.filter(m => m.id !== markerId));
+
+    if (!user || user.uid.startsWith('sandbox_') || user.uid.startsWith('local_')) {
+      return;
+    }
+    // Baseline default markers are local-only unless persisted
+    if (markerId === 'm_cb2077' || markerId === 'm_hexakill' || markerId.endsWith('_default')) {
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(db, 'clinicMarkers', markerId));
+    } catch (e) {
+      try {
+        handleFirestoreError(e, OperationType.DELETE, `clinicMarkers/${markerId}`);
+      } catch (loggedErr) {
+        console.warn("Clinic marker deletion cloud sync notice:", loggedErr);
+      }
     }
   };
 
@@ -633,7 +1046,12 @@ const App = () => {
 
     // 1. Subscribe to Tasks collection (realtime, deduplicated)
     try {
-      const tasksQuery = query(collection(db, 'tasks'), where('userId', '==', currentUserId));
+      const tasksQuery = query(
+        collection(db, 'tasks'),
+        where('userId', '==', currentUserId),
+        orderBy('updatedAt', 'desc'),
+        limit(50)
+      );
       const unsubTasks = onSnapshot(
         tasksQuery, 
         (snapshot) => {
@@ -663,27 +1081,31 @@ const App = () => {
       console.warn("Could not attach tasks listener:", e);
     }
 
-    // 2. Subscribe to Clinic Markers collection (realtime, deduplicated)
+    // 2. Subscribe to Clinic Markers collection (realtime, deduplicated, bounded)
     try {
-      const markersQuery = query(collection(db, 'clinicMarkers'), where('userId', '==', currentUserId));
+      const markersQuery = query(
+        collection(db, 'clinicMarkers'),
+        where('userId', '==', currentUserId),
+        orderBy('createdAt', 'desc'),
+        limit(50)
+      );
       const unsubMarkers = onSnapshot(
         markersQuery,
         (snapshot) => {
-          if (!snapshot.empty) {
-            const fetchedMarkers = snapshot.docs.map(docSnap => {
-              const data = docSnap.data();
-              return {
-                id: docSnap.id,
-                type: data.type || '',
-                timestamp: data.timestamp || '',
-                confidence: typeof data.confidence === 'number' ? data.confidence : 0,
-                description: data.description || ''
-              } as ClinicMarker;
-            });
-            const markerMap = new Map<string, ClinicMarker>();
-            fetchedMarkers.forEach(m => markerMap.set(m.id, m));
-            setClinicMarkers(Array.from(markerMap.values()));
-          }
+          const fetchedMarkers = snapshot.docs.map(docSnap => {
+            const data = docSnap.data();
+            return {
+              id: docSnap.id,
+              type: data.type || '',
+              timestamp: data.timestamp || '',
+              confidence: typeof data.confidence === 'number' ? data.confidence : 0,
+              description: data.description || ''
+            } as ClinicMarker;
+          });
+          const markerMap = new Map<string, ClinicMarker>();
+          DEFAULT_CLINIC_MARKERS.forEach(m => markerMap.set(m.id, m));
+          fetchedMarkers.forEach(m => markerMap.set(m.id, m));
+          setClinicMarkers(Array.from(markerMap.values()));
         },
         (err) => {
           console.warn("Clinic markers sync notification:", err.message);
@@ -696,7 +1118,12 @@ const App = () => {
 
     // 3. Subscribe to Meta Entities collection (realtime, deduplicated)
     try {
-      const entitiesQuery = query(collection(db, 'metaEntities'), where('userId', '==', currentUserId));
+      const entitiesQuery = query(
+        collection(db, 'metaEntities'),
+        where('userId', '==', currentUserId),
+        orderBy('createdAt', 'desc'),
+        limit(50)
+      );
       const unsubEntities = onSnapshot(
         entitiesQuery,
         (snapshot) => {
@@ -760,38 +1187,23 @@ const App = () => {
       console.warn("Could not attach user document listener:", e);
     }
 
-    // 5. Subscribe to Clients collection (realtime count, deduplicated, real clients only)
-    try {
-      const LEGACY_DEMO_EMAILS = new Set([
-        'm.vance@valkyrie-esports.gg',
-        'elena.rostova@syndicate-gaming.eu',
-        'sora.t@tokyo-esports.jp',
-        'aria.l@apexsims.io',
-        'tariq.m@kcd-mastery.org',
-        'devon.chen@cybercore.net',
-        'kai.becker@berlingamers.de',
-        'liam.oc@gmail.com'
-      ]);
-      const clientsQuery = query(collection(db, 'clients'), where('userId', '==', currentUserId));
-      const unsubClients = onSnapshot(
-        clientsQuery,
-        (snapshot) => {
-          const realDocs = snapshot.docs.filter(docSnap => {
-            const d = docSnap.data();
-            return !(d.email && LEGACY_DEMO_EMAILS.has(String(d.email).toLowerCase()));
-          });
-          setRealClientCount(realDocs.length);
-        },
-        (err) => {
-          console.warn("Clients count sync notice:", err.message);
+    // 5. Fetch lightweight Clients count (aggregation read — avoids duplicating ClientBaseTab's live listener)
+    let activeCountQuery = true;
+    const fetchClientCount = async () => {
+      try {
+        const countQuery = query(collection(db, 'clients'), where('userId', '==', currentUserId));
+        const countSnap = await getCountFromServer(countQuery);
+        if (activeCountQuery) {
+          setRealClientCount(countSnap.data().count);
         }
-      );
-      unsubs.push(unsubClients);
-    } catch (e) {
-      console.warn("Could not attach clients count listener:", e);
-    }
+      } catch (err) {
+        console.warn("Clients count aggregation notice:", err);
+      }
+    };
+    fetchClientCount();
 
     return () => {
+      activeCountQuery = false;
       unsubs.forEach(unsub => unsub());
     };
   }, [currentUserId]);
@@ -916,6 +1328,7 @@ const App = () => {
           <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => setActiveTab('invites')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => setActiveTab('locker')} collapsed={isSidebarCollapsed} badgeCount={activeTasksCount} badgeColor="cyan" />
           <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => setActiveTab('scene')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'twitch'} icon={Radio} label="Twitch" onClick={() => setActiveTab('twitch')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => setActiveTab('crosspost')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => setActiveTab('tests')} collapsed={isSidebarCollapsed} badgeCount={33} badgeColor="emerald" />
           <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => setActiveTab('clientbase')} collapsed={isSidebarCollapsed} badgeCount={realClientCount} badgeColor="cyan" />
@@ -1174,6 +1587,7 @@ const App = () => {
                 <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => { setActiveTab('invites'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => { setActiveTab('locker'); setIsMobileNavOpen(false); }} badgeCount={activeTasksCount} badgeColor="cyan" />
                 <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => { setActiveTab('scene'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'twitch'} icon={Radio} label="Twitch" onClick={() => { setActiveTab('twitch'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => { setActiveTab('crosspost'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => { setActiveTab('tests'); setIsMobileNavOpen(false); }} badgeCount={33} badgeColor="emerald" />
                 <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => { setActiveTab('clientbase'); setIsMobileNavOpen(false); }} badgeCount={realClientCount} badgeColor="cyan" />
@@ -1384,9 +1798,28 @@ const App = () => {
                   <Sun size={18} className="text-slate-500 group-hover:text-amber-400" aria-hidden="true" />
                 )}
              </button>
+             <NotificationsCenter
+                alerts={alerts}
+                settings={appSettings}
+                isOpen={isAlertsOpen}
+                onToggleOpen={() => setIsAlertsOpen((prev) => !prev)}
+                onClose={() => setIsAlertsOpen(false)}
+                onMarkRead={handleMarkAlertRead}
+                onMarkAllRead={handleMarkAllAlertsRead}
+                onDismissAlert={handleDismissAlert}
+                onClearAll={handleClearAllAlerts}
+                onTriggerDigest={handleTriggerDigest}
+                onOpenSettings={() => {
+                  setSettingsInitialTab('notifications');
+                  setIsSettingsOpen(true);
+                }}
+             />
              <button 
                 type="button"
-                onClick={() => setIsSettingsOpen(true)}
+                onClick={() => {
+                  setSettingsInitialTab('appearance');
+                  setIsSettingsOpen(true);
+                }}
                 aria-label="Open system settings"
                 className="p-2 hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
                 title="System Settings"
@@ -1398,30 +1831,11 @@ const App = () => {
 
         {/* Scrollable Viewport */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 relative">
-          {/* Floating Pro Toast Notification */}
-          <AnimatePresence>
-            {proToast && (
-              <motion.div
-                role="status"
-                aria-live="polite"
-                initial={{ opacity: 0, y: -20, scale: 0.95 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -20, scale: 0.95 }}
-                className="absolute top-6 right-8 z-50 p-4 bg-gradient-to-r from-cyan-950 via-slate-900 to-slate-950 border border-cyan-500/50 rounded-2xl shadow-2xl flex items-center gap-3 text-cyan-300 font-mono text-xs max-w-md backdrop-blur-md"
-              >
-                <Sparkles size={16} className="text-cyan-400 shrink-0 animate-pulse" aria-hidden="true" />
-                <span className="flex-1">{proToast}</span>
-                <button
-                  type="button"
-                  onClick={() => setProToast(null)}
-                  aria-label="Dismiss notification"
-                  className="text-slate-500 hover:text-white text-xs cursor-pointer"
-                >
-                  ✕
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <ToastStack
+            toasts={visibleToasts}
+            onDismiss={dismissToast}
+            onOpenInbox={() => setIsAlertsOpen(true)}
+          />
 
           <AnimatePresence mode="wait">
             {activeTab === 'landing' && (
@@ -1501,6 +1915,17 @@ const App = () => {
               </motion.div>
             )}
 
+            {activeTab === 'twitch' && (
+              <motion.div
+                key="twitch"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <TwitchIntegrationTab user={user} onNotify={showProNotification} />
+              </motion.div>
+            )}
+
             {activeTab === 'crosspost' && (
               <motion.div 
                 key="crosspost"
@@ -1508,7 +1933,7 @@ const App = () => {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -10 }}
               >
-                <CrossPostStudioTab />
+                <CrossPostStudioTab onOpenTwitch={() => setActiveTab('twitch')} />
               </motion.div>
             )}
 
@@ -1710,7 +2135,12 @@ const App = () => {
                 exit={{ opacity: 0, y: -15 }}
                 className="space-y-6"
               >
-                <ClinicTab />
+                <ClinicTab
+                  markers={clinicMarkers}
+                  onAddMarker={handleAddClinicMarker}
+                  onDeleteMarker={handleDeleteClinicMarker}
+                  isCloudSynced={Boolean(user && !user.uid.startsWith('sandbox_') && !user.uid.startsWith('local_'))}
+                />
               </motion.div>
             )}
 
@@ -1761,6 +2191,9 @@ const App = () => {
                   onOpenSenseiPass={() => setIsSenseiPassOpen(true)}
                   onOpenAutomatedExportModal={() => setIsAutomatedExportModalOpen(true)}
                   automatedExportConfig={automatedExportConfig}
+                  exportPresets={exportPresets}
+                  onApplyExportPreset={handleApplyExportPreset}
+                  onQuickBackupPreset={handleQuickBackupPreset}
                   exportHistory={exportHistory}
                   onTriggerExportNow={handleTriggerAutomatedExportNow}
                 />
@@ -1795,8 +2228,28 @@ const App = () => {
                   </div>
                 </div>
 
+                {/* Filter bar */}
+                <div className="flex items-center justify-between gap-4 p-4 bg-slate-900/60 border border-slate-800 rounded-2xl">
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs font-mono text-slate-400 uppercase tracking-wider">Severity Filter:</span>
+                    <select
+                      value={anomalySeverityFilter}
+                      onChange={(e) => setAnomalySeverityFilter(e.target.value as 'All' | 'Critical' | 'Warning' | 'Info')}
+                      className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500/60 cursor-pointer"
+                    >
+                      <option value="All">All Severities ({anomalies.length})</option>
+                      <option value="Critical">Critical ({anomalies.filter(a => a.severity === 'Critical').length})</option>
+                      <option value="Warning">Warning ({anomalies.filter(a => a.severity === 'Warning').length})</option>
+                      <option value="Info">Info ({anomalies.filter(a => a.severity === 'Info').length})</option>
+                    </select>
+                  </div>
+                  <div className="text-xs font-mono text-slate-500">
+                    Showing {anomalySeverityFilter === 'All' ? anomalies.length : anomalies.filter(a => a.severity === anomalySeverityFilter).length} incidents
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {anomalies.map((anom) => (
+                  {anomalies.filter(anom => anomalySeverityFilter === 'All' || anom.severity === anomalySeverityFilter).map((anom) => (
                     <div
                       key={anom.id}
                       onClick={() => {
@@ -2023,6 +2476,19 @@ const App = () => {
         onClose={() => setIsSettingsOpen(false)}
         user={user}
         settings={appSettings}
+        initialTab={settingsInitialTab}
+        onTestNotification={(category) => {
+          const messages = {
+            system: 'Sample telemetry check completed — cloud link healthy.',
+            task: 'Sample drill reached 100% completion and synced.',
+            anomaly: 'Sample latency spike detected on relay node (demo alert).',
+          } as const;
+          pushNotification(messages[category], {
+            category,
+            severity: category === 'anomaly' ? 'warning' : 'success',
+            source: 'Alert Test',
+          });
+        }}
         onUpdateSettings={(newSettings) => {
           setAppSettings(newSettings);
           localStorage.setItem('buddy_app_settings', JSON.stringify(newSettings));
@@ -2065,8 +2531,13 @@ const App = () => {
         onClose={() => setIsAutomatedExportModalOpen(false)}
         userTier={userTier}
         tasks={tasks}
+        clinicMarkers={clinicMarkers}
+        entities={entities}
         config={automatedExportConfig}
         onUpdateConfig={handleUpdateExportConfig}
+        presets={exportPresets}
+        onSaveCustomPreset={handleSaveCustomPreset}
+        onDeleteCustomPreset={handleDeleteCustomPreset}
         exportHistory={exportHistory}
         onAddHistoryItem={handleAddExportHistoryItem}
         onClearHistory={handleClearExportHistory}

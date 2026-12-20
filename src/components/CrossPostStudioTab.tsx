@@ -5,7 +5,11 @@ import {
 } from 'lucide-react';
 import { CrossPostJob } from '../types';
 
-export const CrossPostStudioTab: React.FC = () => {
+interface CrossPostStudioTabProps {
+  onOpenTwitch?: () => void;
+}
+
+export const CrossPostStudioTab: React.FC<CrossPostStudioTabProps> = ({ onOpenTwitch }) => {
   const [queue, setQueue] = useState<CrossPostJob[]>([]);
   const [selectedJob, setSelectedJob] = useState<CrossPostJob | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -69,13 +73,25 @@ export const CrossPostStudioTab: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-400 hover:to-purple-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-pink-500/20 cursor-pointer w-fit"
-        >
-          <Plus className="w-4 h-4" />
-          Queue VOD Clip for 9:16 Dispatch
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenTwitch && (
+            <button
+              type="button"
+              onClick={onOpenTwitch}
+              className="px-3.5 py-2.5 rounded-xl border border-slate-700 hover:border-cyan-500/60 text-slate-200 hover:text-white font-medium text-xs flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Radio className="w-4 h-4 text-cyan-400" />
+              Open Twitch Hub
+            </button>
+          )}
+          <button
+            onClick={() => setIsModalOpen(true)}
+            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-400 hover:to-purple-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-pink-500/20 cursor-pointer w-fit"
+          >
+            <Plus className="w-4 h-4" />
+            Queue VOD Clip for 9:16 Dispatch
+          </button>
+        </div>
       </div>
 
       {/* Main Studio Workstation */}

@@ -1,5 +1,128 @@
-import { TrainingTask, ExportFrequency, AutomatedDriveExportConfig, DriveExportLogItem } from '../types';
-import { createDriveFile, getCachedDriveToken } from './googleDrive';
+import {
+  TrainingTask,
+  ClinicMarker,
+  Entity,
+  ExportFrequency,
+  ExportDatasetScope,
+  AutomatedDriveExportConfig,
+  DriveExportLogItem,
+  DriveExportPreset
+} from '../types';
+import { createDriveFile, ensureDriveFolderPath, getCachedDriveToken } from './googleDrive';
+
+export const BUILT_IN_EXPORT_PRESETS: DriveExportPreset[] = [
+  {
+    id: 'preset_hourly_standard',
+    name: 'Hourly Standard Sync',
+    description: 'Balanced hourly snapshot of all training objectives with Sync Velocity scores.',
+    badge: 'Recommended',
+    isBuiltIn: true,
+    frequency: '1h',
+    includeCompleted: true,
+    includeSyncEfficiency: true,
+    autoUploadToDrive: true,
+    destinationFolder: 'Buddy_Sensei_Backups/Hourly_Sync',
+    fileNamePrefix: 'Sensei_Training_Progress',
+    datasetScope: 'tasks',
+  },
+  {
+    id: 'preset_scrim_velocity',
+    name: 'Scrim Velocity Burst',
+    description: 'High-frequency 15-minute backup combining training tasks and Clinic VOD markers.',
+    badge: '15m High-Freq',
+    isBuiltIn: true,
+    frequency: '15m',
+    includeCompleted: true,
+    includeSyncEfficiency: true,
+    autoUploadToDrive: true,
+    destinationFolder: 'Buddy_Sensei_Backups/Scrim_Logs',
+    fileNamePrefix: 'Sensei_Scrim_Velocity',
+    datasetScope: 'tasks_and_clinic',
+  },
+  {
+    id: 'preset_active_grind',
+    name: 'Active Grind Focus',
+    description: 'Exports only incomplete training objectives (<100%) to keep focus sheets clean.',
+    badge: 'Active Only',
+    isBuiltIn: true,
+    frequency: '1h',
+    includeCompleted: false,
+    includeSyncEfficiency: true,
+    autoUploadToDrive: true,
+    destinationFolder: 'Buddy_Sensei_Backups/Active_Grind',
+    fileNamePrefix: 'Sensei_Active_Tasks',
+    datasetScope: 'tasks',
+  },
+  {
+    id: 'preset_daily_archive',
+    name: 'Daily Nightly Archive',
+    description: 'End-of-day CSV archive of training progress and VOD clinic telemetry annotations.',
+    badge: '24h Snapshot',
+    isBuiltIn: true,
+    frequency: '24h',
+    includeCompleted: true,
+    includeSyncEfficiency: true,
+    autoUploadToDrive: true,
+    destinationFolder: 'Buddy_Sensei_Backups/Daily_Archives',
+    fileNamePrefix: 'Sensei_Daily_Archive',
+    datasetScope: 'tasks_and_clinic',
+  },
+  {
+    id: 'preset_full_telemetry',
+    name: 'Full Telemetry Matrix',
+    description: 'Complete multi-record CSV backup covering tasks, Clinic VOD markers, and Meta entities.',
+    badge: 'All Datasets',
+    isBuiltIn: true,
+    frequency: '6h',
+    includeCompleted: true,
+    includeSyncEfficiency: true,
+    autoUploadToDrive: true,
+    destinationFolder: 'Buddy_Sensei_Backups/Full_Telemetry',
+    fileNamePrefix: 'Sensei_Full_Telemetry',
+    datasetScope: 'full_telemetry',
+  },
+  {
+    id: 'preset_weekly_digest',
+    name: 'Weekly Match Digest',
+    description: 'Comprehensive weekly CSV rollup for coach review, scrim debriefs, and Google Sheets.',
+    badge: 'Weekly',
+    isBuiltIn: true,
+    frequency: 'weekly',
+    includeCompleted: true,
+    includeSyncEfficiency: true,
+    autoUploadToDrive: true,
+    destinationFolder: 'Buddy_Sensei_Backups/Weekly_Digests',
+    fileNamePrefix: 'Sensei_Weekly_Digest',
+    datasetScope: 'full_telemetry',
+  },
+];
+
+export const getDatasetScopeLabel = (scope?: ExportDatasetScope): string => {
+  switch (scope) {
+    case 'tasks_and_clinic':
+      return 'Tasks + Clinic VOD';
+    case 'full_telemetry':
+      return 'Full Telemetry (All)';
+    case 'tasks':
+    default:
+      return 'Training Tasks';
+  }
+};
+
+export const applyPresetToExportConfig = (
+  current: AutomatedDriveExportConfig,
+  preset: DriveExportPreset
+): AutomatedDriveExportConfig => ({
+  ...current,
+  activePresetId: preset.id,
+  frequency: preset.frequency,
+  includeCompleted: preset.includeCompleted,
+  includeSyncEfficiency: preset.includeSyncEfficiency,
+  autoUploadToDrive: preset.autoUploadToDrive,
+  destinationFolder: preset.destinationFolder,
+  fileNamePrefix: preset.fileNamePrefix,
+  datasetScope: preset.datasetScope,
+});
 
 export const calculateSyncEfficiency = (progress: number, timeSpent: number, priority: 'High' | 'Medium' | 'Low') => {
   if (progress === 0) {
@@ -73,53 +196,130 @@ export const formatTimeUntilNextExport = (nextDate: Date): string => {
   return `${hours}h ${remMins}m`;
 };
 
+const escapeCsv = (field: unknown): string => {
+  if (field === null || field === undefined) return '""';
+  const str = String(field);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return `"${str}"`;
+};
+
 export const generateTasksCSVContent = (
   tasks: TrainingTask[],
-  options?: { includeCompleted?: boolean; includeSyncEfficiency?: boolean }
+  options?: {
+    includeCompleted?: boolean;
+    includeSyncEfficiency?: boolean;
+    datasetScope?: ExportDatasetScope;
+    clinicMarkers?: ClinicMarker[];
+    entities?: Entity[];
+  }
 ): string => {
+  const scope: ExportDatasetScope = options?.datasetScope || 'tasks';
+  const includeSyncEfficiency = options?.includeSyncEfficiency !== false;
+  const exportTimestamp = new Date().toISOString();
+
   let list = tasks;
   if (options?.includeCompleted === false) {
     list = tasks.filter(t => t.progress < 100);
   }
 
+  if (scope === 'tasks') {
+    const headers = [
+      "Task ID",
+      "Objective Title",
+      "Game Discipline",
+      "Priority Level",
+      "Progress (%)",
+      "Time Spent (hrs)",
+      ...(includeSyncEfficiency ? ["Sync Efficiency Score (%)", "Sync Efficiency Tier"] : []),
+      "Completion Status",
+      "Automated Export Timestamp"
+    ];
+
+    const rows = list.map(t => {
+      const eff = calculateSyncEfficiency(t.progress, t.timeSpent || 0, t.priority);
+      const status = t.progress >= 100 ? 'COMPLETED' : t.progress > 0 ? 'IN PROGRESS' : 'NOT STARTED';
+      return [
+        escapeCsv(t.id),
+        escapeCsv(t.title),
+        escapeCsv(t.game),
+        escapeCsv(t.priority),
+        escapeCsv(t.progress),
+        escapeCsv(t.timeSpent ? (t.timeSpent / 3600).toFixed(2) : '0.00'),
+        ...(includeSyncEfficiency ? [escapeCsv(eff.percent), escapeCsv(eff.label)] : []),
+        escapeCsv(status),
+        escapeCsv(exportTimestamp)
+      ].join(",");
+    });
+
+    return "\uFEFF" + [headers.join(","), ...rows].join("\r\n");
+  }
+
+  // Unified multi-dataset CSV for 'tasks_and_clinic' and 'full_telemetry'
   const headers = [
-    "Task ID",
-    "Objective Title",
-    "Game Discipline",
-    "Priority Level",
-    "Progress (%)",
-    "Time Spent (hrs)",
-    "Sync Efficiency Score (%)",
-    "Sync Efficiency Tier",
-    "Completion Status",
+    "Record Type",
+    "Record ID",
+    "Title / Label",
+    "Discipline / Category",
+    "Priority / Confidence",
+    "Progress / Timestamp",
+    ...(includeSyncEfficiency ? ["Sync Efficiency"] : []),
+    "Status",
+    "Details / Notes",
     "Automated Export Timestamp"
   ];
 
-  const escapeCsv = (field: unknown): string => {
-    if (field === null || field === undefined) return '""';
-    const str = String(field);
-    if (/[",\n\r]/.test(str)) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return `"${str}"`;
-  };
+  const rows: string[] = [];
 
-  const rows = list.map(t => {
+  list.forEach(t => {
     const eff = calculateSyncEfficiency(t.progress, t.timeSpent || 0, t.priority);
     const status = t.progress >= 100 ? 'COMPLETED' : t.progress > 0 ? 'IN PROGRESS' : 'NOT STARTED';
-    return [
+    rows.push([
+      escapeCsv('TRAINING_TASK'),
       escapeCsv(t.id),
       escapeCsv(t.title),
       escapeCsv(t.game),
       escapeCsv(t.priority),
-      escapeCsv(t.progress),
-      escapeCsv(t.timeSpent ? (t.timeSpent / 3600).toFixed(2) : '0.00'),
-      escapeCsv(eff.percent),
-      escapeCsv(eff.label),
+      escapeCsv(`${t.progress}%`),
+      ...(includeSyncEfficiency ? [escapeCsv(`${eff.percent}% (${eff.label})`)] : []),
       escapeCsv(status),
-      escapeCsv(new Date().toISOString())
-    ].join(",");
+      escapeCsv(`Time spent: ${t.timeSpent ? (t.timeSpent / 3600).toFixed(2) : '0.00'} hrs`),
+      escapeCsv(exportTimestamp)
+    ].join(","));
   });
+
+  (options?.clinicMarkers || []).forEach(m => {
+    rows.push([
+      escapeCsv('CLINIC_VOD_MARKER'),
+      escapeCsv(m.id),
+      escapeCsv(m.type),
+      escapeCsv(m.category || 'telemetry'),
+      escapeCsv(`${Math.round((m.confidence || 0) * 100)}%`),
+      escapeCsv(m.timestamp),
+      ...(includeSyncEfficiency ? [escapeCsv('VOD Telemetry')] : []),
+      escapeCsv('ANNOTATED'),
+      escapeCsv(m.description),
+      escapeCsv(exportTimestamp)
+    ].join(","));
+  });
+
+  if (scope === 'full_telemetry') {
+    (options?.entities || []).forEach(e => {
+      rows.push([
+        escapeCsv('META_ENTITY'),
+        escapeCsv(e.id),
+        escapeCsv(e.title),
+        escapeCsv(`${e.type}${e.meta ? ` (${e.meta})` : ''}`),
+        escapeCsv('N/A'),
+        escapeCsv('—'),
+        ...(includeSyncEfficiency ? [escapeCsv('Registry Node')] : []),
+        escapeCsv(e.status),
+        escapeCsv(e.description),
+        escapeCsv(exportTimestamp)
+      ].join(","));
+    });
+  }
 
   return "\uFEFF" + [headers.join(","), ...rows].join("\r\n");
 };
@@ -130,73 +330,212 @@ export interface ExportExecutionResult {
   error?: string;
 }
 
+export interface ExportExtraData {
+  clinicMarkers?: ClinicMarker[];
+  entities?: Entity[];
+  presetName?: string;
+}
+
 export const executeTaskDriveExport = async (
   tasks: TrainingTask[],
   config: AutomatedDriveExportConfig,
   customAccessToken?: string | null,
-  triggerType: 'automated_schedule' | 'manual_test' = 'automated_schedule'
+  triggerType: 'automated_schedule' | 'manual_test' | 'quick_preset' = 'automated_schedule',
+  extraData?: ExportExtraData
 ): Promise<ExportExecutionResult> => {
   const token = customAccessToken || getCachedDriveToken();
   const timestamp = new Date();
   const formattedDate = timestamp.toISOString().replace(/[:.]/g, '-');
-  const fileName = `Sensei_Training_Progress_${formattedDate}.csv`;
-  
+  const sanitizedPrefix = (config.fileNamePrefix || 'Sensei_Training_Progress')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'Sensei_Training_Progress';
+  const fileName = `${sanitizedPrefix}_${formattedDate}.csv`;
+
+  const scope = config.datasetScope || 'tasks';
+  const filteredTaskCount = config.includeCompleted === false
+    ? tasks.filter(t => t.progress < 100).length
+    : tasks.length;
+  const totalRecordCount =
+    filteredTaskCount +
+    (scope !== 'tasks' ? (extraData?.clinicMarkers?.length || 0) : 0) +
+    (scope === 'full_telemetry' ? (extraData?.entities?.length || 0) : 0);
+
   const csvData = generateTasksCSVContent(tasks, {
     includeCompleted: config.includeCompleted,
-    includeSyncEfficiency: config.includeSyncEfficiency
+    includeSyncEfficiency: config.includeSyncEfficiency,
+    datasetScope: scope,
+    clinicMarkers: extraData?.clinicMarkers,
+    entities: extraData?.entities,
   });
 
   const byteLength = new Blob([csvData]).size;
   const fileSizeStr = byteLength > 1024 ? `${(byteLength / 1024).toFixed(1)} KB` : `${byteLength} B`;
+  const destinationFolder = config.destinationFolder?.trim() || 'Drive Root';
 
-  // If Google Drive token exists, upload directly to Google Drive
+  // If Google Drive token exists, resolve destination folder and upload directly to Google Drive
   if (token) {
     try {
-      const createdFile = await createDriveFile(token, fileName, csvData, 'text/csv');
+      let folderId: string | null = null;
+      if (config.destinationFolder?.trim()) {
+        try {
+          folderId = await ensureDriveFolderPath(token, config.destinationFolder.trim());
+        } catch (folderErr) {
+          console.warn("Drive folder resolution notice, uploading to root:", folderErr);
+        }
+      }
+
+      const createdFile = await createDriveFile(token, fileName, csvData, 'text/csv', folderId);
       const logItem: DriveExportLogItem = {
         id: 'export_' + Date.now(),
         timestamp: timestamp.toISOString(),
         fileName: createdFile.name || fileName,
-        taskCount: tasks.length,
+        taskCount: totalRecordCount,
         status: 'synced_to_drive',
         fileId: createdFile.id,
         webViewLink: createdFile.webViewLink,
         fileSize: fileSizeStr,
-        trigger: triggerType
+        trigger: triggerType,
+        presetName: extraData?.presetName,
+        destinationFolder,
       };
       return { success: true, logItem };
     } catch (err: unknown) {
       console.warn("Drive upload failed during automated export:", err);
       const errMsg = err instanceof Error ? err.message : String(err);
-      
+
       const logItem: DriveExportLogItem = {
         id: 'export_' + Date.now(),
         timestamp: timestamp.toISOString(),
         fileName,
-        taskCount: tasks.length,
+        taskCount: totalRecordCount,
         status: 'auth_required',
         fileSize: fileSizeStr,
         error: errMsg,
-        trigger: triggerType
+        trigger: triggerType,
+        presetName: extraData?.presetName,
+        destinationFolder,
       };
       return { success: false, logItem, error: errMsg };
     }
   } else {
-    // If not authenticated, stage locally
     const logItem: DriveExportLogItem = {
       id: 'export_' + Date.now(),
       timestamp: timestamp.toISOString(),
       fileName,
-      taskCount: tasks.length,
+      taskCount: totalRecordCount,
       status: 'auth_required',
       fileSize: fileSizeStr,
       error: 'Google Drive authorization required to sync directly to cloud.',
-      trigger: triggerType
+      trigger: triggerType,
+      presetName: extraData?.presetName,
+      destinationFolder,
     };
-    return { 
-      success: false, 
-      logItem, 
-      error: 'Google Drive not connected. Please connect your Google account to enable cloud sync.' 
+    return {
+      success: false,
+      logItem,
+      error: 'Google Drive not connected. Please connect your Google account to enable cloud sync.'
     };
   }
 };
+
+export const generateTelemetryJSONBackupContent = (
+  tasks: TrainingTask[],
+  clinicMarkers: ClinicMarker[]
+): string => {
+  const payload = {
+    system: 'Buddy_Sensei // Aetherium Neural Matrix',
+    backupFormat: 'buddy_sensei_json_v1',
+    exportedAt: new Date().toISOString(),
+    summary: {
+      trainingTasksCount: tasks.length,
+      clinicMarkersCount: clinicMarkers.length,
+    },
+    trainingTasks: tasks,
+    clinicMarkers: clinicMarkers,
+  };
+  return JSON.stringify(payload, null, 2);
+};
+
+export const executeTelemetryJsonDriveBackup = async (
+  tasks: TrainingTask[],
+  clinicMarkers: ClinicMarker[],
+  config: AutomatedDriveExportConfig,
+  customAccessToken?: string | null
+): Promise<ExportExecutionResult> => {
+  const token = customAccessToken || getCachedDriveToken();
+  const timestamp = new Date();
+  const formattedDate = timestamp.toISOString().replace(/[:.]/g, '-');
+  const fileName = `Sensei_Tasks_Clinic_Backup_${formattedDate}.json`;
+
+  const jsonContent = generateTelemetryJSONBackupContent(tasks, clinicMarkers);
+  const totalRecordCount = tasks.length + clinicMarkers.length;
+  const byteLength = new Blob([jsonContent]).size;
+  const fileSizeStr = byteLength > 1024 ? `${(byteLength / 1024).toFixed(1)} KB` : `${byteLength} B`;
+  const destinationFolder = config.destinationFolder?.trim() || 'Drive Root';
+
+  if (token) {
+    try {
+      let folderId: string | null = null;
+      if (config.destinationFolder?.trim()) {
+        try {
+          folderId = await ensureDriveFolderPath(token, config.destinationFolder.trim());
+        } catch (folderErr) {
+          console.warn("Drive folder resolution notice, uploading JSON backup to root:", folderErr);
+        }
+      }
+
+      const createdFile = await createDriveFile(token, fileName, jsonContent, 'application/json', folderId);
+      const logItem: DriveExportLogItem = {
+        id: 'export_json_' + Date.now(),
+        timestamp: timestamp.toISOString(),
+        fileName: createdFile.name || fileName,
+        taskCount: totalRecordCount,
+        status: 'synced_to_drive',
+        fileId: createdFile.id,
+        webViewLink: createdFile.webViewLink,
+        fileSize: fileSizeStr,
+        trigger: 'json_backup',
+        presetName: 'JSON Backup',
+        destinationFolder,
+      };
+      return { success: true, logItem };
+    } catch (err: unknown) {
+      console.warn("Drive upload failed during JSON backup:", err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+
+      const logItem: DriveExportLogItem = {
+        id: 'export_json_' + Date.now(),
+        timestamp: timestamp.toISOString(),
+        fileName,
+        taskCount: totalRecordCount,
+        status: 'auth_required',
+        fileSize: fileSizeStr,
+        error: errMsg,
+        trigger: 'json_backup',
+        presetName: 'JSON Backup',
+        destinationFolder,
+      };
+      return { success: false, logItem, error: errMsg };
+    }
+  } else {
+    const logItem: DriveExportLogItem = {
+      id: 'export_json_' + Date.now(),
+      timestamp: timestamp.toISOString(),
+      fileName,
+      taskCount: totalRecordCount,
+      status: 'auth_required',
+      fileSize: fileSizeStr,
+      error: 'Google Drive authorization required to save JSON backup to cloud.',
+      trigger: 'json_backup',
+      presetName: 'JSON Backup',
+      destinationFolder,
+    };
+    return {
+      success: false,
+      logItem,
+      error: 'Google Drive not connected. Please connect your Google account to save JSON backup.'
+    };
+  }
+};
+

@@ -19,11 +19,20 @@ async function testConnection() {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn("Please check your Firebase configuration: client is offline.");
+      console.error("Please check your Firebase configuration: the client is offline.");
     }
   }
 }
 testConnection();
+
+/**
+ * Returns true when the user has a non-anonymous Firebase account eligible for cloud sync.
+ */
+export function isCloudUser(user: { uid?: string | null; isAnonymous?: boolean | null } | null | undefined): boolean {
+  if (!user || !user.uid) return false;
+  if (user.isAnonymous) return false;
+  return !user.uid.startsWith('sandbox_') && !user.uid.startsWith('local_');
+}
 
 /**
  * Configures Firebase Auth persistence mode based on "Remember Me / Persistent Auth" preference.
@@ -107,7 +116,7 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {

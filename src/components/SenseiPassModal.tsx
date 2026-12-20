@@ -4,8 +4,7 @@ import {
   Flame, ArrowRight, RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { isCloudUser } from '../lib/firebase';
 import { AppUser, UserSubscriptionTier, BillingCycle } from '../types';
 
 interface SenseiPassModalProps {
@@ -77,38 +76,30 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
       console.log("Checkout session initiated successfully:", data.sessionId);
       const creditsGranted = tier === 'syndicate' ? 1000 : tier === 'pro' ? 100 : 5;
 
-      // 2. Persist tier and credits in Firestore (or local state if sandbox)
-      if (!currentUser.uid.startsWith('sandbox_') && !currentUser.uid.startsWith('local_')) {
-        try {
-          const userRef = doc(db, 'users', currentUser.uid);
-          await updateDoc(userRef, {
-            tier,
-            subscriptionStatus: 'active',
-            neuralCredits: creditsGranted,
-            billingCycle,
-            updatedAt: serverTimestamp()
-          });
-        } catch (dbErr) {
-          console.warn("Could not sync subscription to Firestore, applying locally:", dbErr);
-        }
-      }
-
-      // Also persist to localStorage for offline / session consistency
-      const stored = localStorage.getItem('buddy_local_pilot_session');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          parsed.tier = tier;
-          parsed.neuralCredits = creditsGranted;
-          parsed.subscriptionStatus = 'active';
-          localStorage.setItem('buddy_local_pilot_session', JSON.stringify(parsed));
-        } catch {
-          // ignore
+      // 2. Cloud billing/entitlement fields (tier, subscriptionStatus, neuralCredits, billingCycle)
+      // are protected from direct client-side Firestore writes to prevent self-escalation.
+      // Only a verified server payment webhook should mutate those fields in Firestore.
+      if (!isCloudUser(currentUser)) {
+        const stored = localStorage.getItem('buddy_local_pilot_session');
+        if (stored) {
+          try {
+            const parsed = JSON.parse(stored);
+            parsed.tier = tier;
+            parsed.neuralCredits = creditsGranted;
+            parsed.subscriptionStatus = 'active';
+            localStorage.setItem('buddy_local_pilot_session', JSON.stringify(parsed));
+          } catch {
+            // ignore
+          }
         }
       }
 
       onPlanChanged?.(tier, creditsGranted);
-      setSuccessMessage(`Subscription upgraded to ${tier === 'syndicate' ? 'Esports Syndicate' : 'Sensei Pro'}!`);
+      setSuccessMessage(
+        isCloudUser(currentUser)
+          ? `Checkout preview initiated for ${tier === 'syndicate' ? 'Esports Syndicate' : 'Sensei Pro'}. Cloud entitlements update after server-verified payment fulfillment.`
+          : `Preview switched to ${tier === 'syndicate' ? 'Esports Syndicate' : 'Sensei Pro'} locally!`
+      );
       setTimeout(() => {
         setIsProcessing(false);
       }, 700);
@@ -139,20 +130,12 @@ export const SenseiPassModal: React.FC<SenseiPassModalProps> = ({
       const added = data.creditsAdded || (packId === 'pack-60' ? 60 : packId === 'pack-25' ? 25 : 10);
       const newTotal = (currentUser.neuralCredits || 5) + added;
 
-      if (!currentUser.uid.startsWith('sandbox_') && !currentUser.uid.startsWith('local_')) {
-        try {
-          const userRef = doc(db, 'users', currentUser.uid);
-          await updateDoc(userRef, {
-            neuralCredits: newTotal,
-            updatedAt: serverTimestamp()
-          });
-        } catch (dbErr) {
-          console.warn("Could not sync credits to Firestore:", dbErr);
-        }
-      }
-
       onPlanChanged?.(currentTier, newTotal);
-      setSuccessMessage(`Successfully acquired +${added} Neural Compute Credits!`);
+      setSuccessMessage(
+        isCloudUser(currentUser)
+          ? `Credit pack (+${added}) checkout preview initiated. Cloud balance updates after server-verified payment fulfillment.`
+          : `Acquired +${added} Neural Compute Credits locally in preview!`
+      );
       setTimeout(() => {
         setIsProcessing(false);
       }, 700);

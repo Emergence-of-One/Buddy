@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   Users, Crown, ShieldAlert, Zap, TrendingUp, Search, Plus, 
   Sparkles, CheckCircle2, AlertTriangle, 
@@ -16,15 +16,23 @@ import {
   collection, 
   query, 
   where, 
+  orderBy,
+  limit,
+  startAfter,
+  getDocs,
+  getCountFromServer,
+  writeBatch,
   onSnapshot, 
   doc, 
   setDoc, 
   updateDoc,
   deleteDoc, 
   serverTimestamp, 
-  Unsubscribe 
+  Unsubscribe,
+  type QueryDocumentSnapshot,
+  type DocumentData
 } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
 import { 
   ClientAssessmentRecord, 
   ClientBaseSummary, 
@@ -126,6 +134,11 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
   const [selectedTier, setSelectedTier] = useState<string>('all');
   const [selectedGame, setSelectedGame] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
+  const [lastClientDoc, setLastClientDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreClients, setHasMoreClients] = useState(false);
+  const hasMoreClientsRef = useRef(false);
+  const [loadingMoreClients, setLoadingMoreClients] = useState(false);
+  const CLIENTS_PAGE_SIZE = 25;
   const [selectedClient, setSelectedClient] = useState<ClientAssessmentRecord | null>(null);
   const [isEnrollModalOpen, setIsEnrollModalOpen] = useState(false);
   const [isAssessing, setIsAssessing] = useState(false);
@@ -176,9 +189,81 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
   };
 
   const [isFirestoreSynced, setIsFirestoreSynced] = useState(false);
+  const isFirestoreSyncedRef = useRef(false);
   const [rosterViewMode, setRosterViewMode] = useState<'table' | 'cards'>('table');
   const [executedInterventions, setExecutedInterventions] = useState<Record<string, boolean>>({});
   const [executingInterventionId, setExecutingInterventionId] = useState<string | null>(null);
+  const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
+
+  const handleToggleSelectAll = () => {
+    if (selectedClientIds.length === filteredClients.length) {
+      setSelectedClientIds([]);
+    } else {
+      setSelectedClientIds(filteredClients.map(c => c.id));
+    }
+  };
+
+  const handleToggleSelectClient = (clientId: string) => {
+    setSelectedClientIds(prev =>
+      prev.includes(clientId) ? prev.filter(id => id !== clientId) : [...prev, clientId]
+    );
+  };
+
+  const handleBatchUpdateStatus = async (newStatus: 'optimal' | 'on_track' | 'bottlenecked' | 'at_risk') => {
+    if (selectedClientIds.length === 0) return;
+    const canSyncFirestore = isCloudUser(auth.currentUser);
+    const targetIds = [...selectedClientIds];
+    const targetSet = new Set(targetIds);
+
+    const updatedClientsSnapshot = clients.map(c => {
+      if (!targetSet.has(c.id)) return c;
+      const churnRisk: 'low' | 'moderate' | 'high' = newStatus === 'at_risk' ? 'high' : (c.churnRisk || 'low');
+      return { ...c, status: newStatus, churnRisk, lastActive: 'Just now' };
+    });
+
+    setClients(updatedClientsSnapshot);
+    computeAndSetSummary(updatedClientsSnapshot);
+    setSelectedClientIds([]);
+
+    try {
+      if (canSyncFirestore) {
+        const targets = updatedClientsSnapshot.filter(c => targetSet.has(c.id));
+        const CHUNK_SIZE = 450;
+        for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          targets.slice(i, i + CHUNK_SIZE).forEach(c => {
+            batch.update(doc(db, 'clients', c.id), {
+              status: c.status,
+              churnRisk: c.churnRisk,
+              lastActive: 'Just now',
+              updatedAt: serverTimestamp()
+            });
+          });
+          await batch.commit();
+        }
+      }
+
+      await Promise.all(
+        targetIds.map(id =>
+          fetch(`/api/clientbase/clients/${id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: newStatus, churnRisk: newStatus === 'at_risk' ? 'high' : undefined })
+          }).catch(() => {})
+        )
+      );
+
+      showToast(`Updated coaching status to "${newStatus.replace('_', ' ').toUpperCase()}" for ${targetIds.length} athletes!`);
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, 'clients');
+      } catch (structuredErr) {
+        console.warn("Batch update status failed:", structuredErr);
+        showToast("Batch status updated locally.");
+      }
+    }
+  };
+
 
   const computeAndSetSummary = useCallback((clientList: ClientAssessmentRecord[]) => {
     const totalClients = clientList.length;
@@ -257,7 +342,9 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
       });
     }
 
-    onClientCountChange?.(totalClients);
+    if (!hasMoreClientsRef.current) {
+      onClientCountChange?.(totalClients);
+    }
   }, [onClientCountChange]);
 
   const fetchClientBase = async () => {
@@ -266,7 +353,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
       if (res.ok) {
         const data = await res.json();
         setClients(prev => {
-          if (isFirestoreSynced) return prev;
+          if (isFirestoreSyncedRef.current || isFirestoreSynced) return prev;
           const serverClients: ClientAssessmentRecord[] = (data.clients || []).map((c: ClientAssessmentRecord) => ({
             ...c,
             assignedTasks: c.assignedTasks && c.assignedTasks.length > 0
@@ -289,17 +376,16 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
 
   useEffect(() => {
     // 1. Initial REST data fetch
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchClientBase();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 2. Real-Time Firestore Synchronization (Purges any legacy seeded demo athletes automatically)
+  // 2. Real-Time Firestore Synchronization (Bounded & Read-Pure)
   useEffect(() => {
-    const currentUserId = auth.currentUser?.uid;
-    if (!currentUserId || currentUserId.startsWith('sandbox_') || currentUserId.startsWith('local_')) {
+    if (!isCloudUser(auth.currentUser)) {
       return;
     }
+    const currentUserId = auth.currentUser!.uid;
 
     const LEGACY_DEMO_EMAILS = new Set([
       'm.vance@valkyrie-esports.gg',
@@ -314,18 +400,25 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
 
     let unsub: Unsubscribe | undefined;
     try {
-      const q = query(collection(db, 'clients'), where('userId', '==', currentUserId));
+      const q = query(
+        collection(db, 'clients'),
+        where('userId', '==', currentUserId),
+        orderBy('updatedAt', 'desc'),
+        limit(CLIENTS_PAGE_SIZE)
+      );
       unsub = onSnapshot(
         q,
         (snapshot) => {
+          setLastClientDoc(prev => (prev ? prev : snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null));
+          setHasMoreClients(prev => {
+            const next = prev ? prev : snapshot.docs.length === CLIENTS_PAGE_SIZE;
+            hasMoreClientsRef.current = next;
+            return next;
+          });
+
           const realDocs = snapshot.docs.filter(docSnap => {
             const data = docSnap.data();
-            if (data.email && LEGACY_DEMO_EMAILS.has(String(data.email).toLowerCase())) {
-              // Automatically purge previously seeded demo record from Firestore
-              deleteDoc(doc(db, 'clients', docSnap.id)).catch(() => {});
-              return false;
-            }
-            return true;
+            return !(data.email && LEGACY_DEMO_EMAILS.has(String(data.email).toLowerCase()));
           });
 
           const fsClients: ClientAssessmentRecord[] = realDocs.map(docSnap => {
@@ -381,30 +474,148 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
             };
           });
 
-          setClients(fsClients);
+          isFirestoreSyncedRef.current = true;
           setIsFirestoreSynced(true);
-          computeAndSetSummary(fsClients);
+          setClients(prev => {
+            const firstPageIds = new Set(fsClients.map(c => c.id));
+            const olderLoaded = prev.filter(c => !firstPageIds.has(c.id));
+            const merged = [...fsClients, ...olderLoaded];
+            computeAndSetSummary(merged);
+            return merged;
+          });
 
           setSelectedClient(prev => {
             if (!prev) return null;
             const match = fsClients.find(c => c.id === prev.id);
-            return match || null;
+            return match || prev;
           });
           setLoading(false);
         },
         (err) => {
-          console.warn("ClientBase Firestore sync notice:", err.message);
           setLoading(false);
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'clients');
+          } catch (structuredErr) {
+            console.warn("ClientBase Firestore sync notice:", structuredErr);
+          }
         }
       );
     } catch (e) {
       console.warn("Could not attach clients listener:", e);
     }
 
+    let activeCount = true;
+    getCountFromServer(query(collection(db, 'clients'), where('userId', '==', currentUserId)))
+      .then((snap) => {
+        if (activeCount) onClientCountChange?.(snap.data().count);
+      })
+      .catch(() => {});
+
     return () => {
+      activeCount = false;
       if (unsub) unsub();
     };
-  }, [computeAndSetSummary]);
+  }, [computeAndSetSummary, onClientCountChange]);
+
+  const handleLoadMoreClients = async () => {
+    if (!isCloudUser(auth.currentUser) || !lastClientDoc || loadingMoreClients) return;
+    const currentUserId = auth.currentUser!.uid;
+    setLoadingMoreClients(true);
+    const LEGACY_DEMO_EMAILS = new Set([
+      'm.vance@valkyrie-esports.gg',
+      'elena.rostova@syndicate-gaming.eu',
+      'sora.t@tokyo-esports.jp',
+      'aria.l@apexsims.io',
+      'tariq.m@kcd-mastery.org',
+      'devon.chen@cybercore.net',
+      'kai.becker@berlingamers.de',
+      'liam.oc@gmail.com'
+    ]);
+    try {
+      const nextQuery = query(
+        collection(db, 'clients'),
+        where('userId', '==', currentUserId),
+        orderBy('updatedAt', 'desc'),
+        startAfter(lastClientDoc),
+        limit(CLIENTS_PAGE_SIZE)
+      );
+      const snapshot = await getDocs(nextQuery);
+      setLastClientDoc(snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null);
+      const more = snapshot.docs.length === CLIENTS_PAGE_SIZE;
+      hasMoreClientsRef.current = more;
+      setHasMoreClients(more);
+      if (!snapshot.empty) {
+        const moreClients: ClientAssessmentRecord[] = snapshot.docs
+          .filter(docSnap => {
+            const data = docSnap.data();
+            return !(data.email && LEGACY_DEMO_EMAILS.has(String(data.email).toLowerCase()));
+          })
+          .map(docSnap => {
+            const data = docSnap.data();
+            const gamerTag = data.gamerTag || 'Athlete';
+            const game = data.game || 'Marvel Rivals';
+            const assignedTasks = Array.isArray(data.assignedTasks) && data.assignedTasks.length > 0
+              ? data.assignedTasks
+              : getDefaultTasksForClient(gamerTag, game);
+            const recentActivity = Array.isArray(data.recentActivity) && data.recentActivity.length > 0
+              ? data.recentActivity
+              : getDefaultActivityForClient(gamerTag, game);
+            return {
+              id: docSnap.id,
+              name: data.name || data.gamerTag,
+              gamerTag,
+              avatarUrl: data.avatarUrl,
+              email: data.email || '',
+              game,
+              tier: (data.tier as UserSubscriptionTier) || 'pro',
+              status: data.status || 'optimal',
+              syncEfficiency: typeof data.syncEfficiency === 'number' ? data.syncEfficiency : 85,
+              neuralCreditsUsed: typeof data.neuralCreditsUsed === 'number' ? data.neuralCreditsUsed : 100,
+              lastActive: data.lastActive || 'Just now',
+              churnRisk: data.churnRisk || (data.status === 'at_risk' ? 'high' : 'low'),
+              hardwareStatus: data.hardwareStatus || {
+                rigScore: 85,
+                bottleneck: 'Calibrated Profile',
+                fpsTargetMet: true,
+              },
+              metrics: data.metrics || {
+                aimDiscipline: 85,
+                positioning: 85,
+                cooldownDiscipline: 85,
+                reactionLatencyMs: 140,
+                vodReviewsCompleted: 8,
+              },
+              coachAssessment: data.coachAssessment || 'Baseline telemetry initialized.',
+              recommendedAction: data.recommendedAction || 'Maintain standard regiment.',
+              trainingTasksAssigned: typeof data.trainingTasksAssigned === 'number'
+                ? data.trainingTasksAssigned
+                : (Array.isArray(data.assignedTasks) ? data.assignedTasks.length : assignedTasks.length),
+              trainingTasksCompleted: typeof data.trainingTasksCompleted === 'number' ? data.trainingTasksCompleted : 0,
+              joinedDate: data.joinedDate || new Date().toISOString().split('T')[0],
+              progressionHistory: data.progressionHistory || [{ week: 'W1', efficiency: 75, reactionMs: 165 }],
+              assignedTasks,
+              recentActivity
+            };
+          });
+        setClients(prev => {
+          const map = new Map<string, ClientAssessmentRecord>();
+          prev.forEach(c => map.set(c.id, c));
+          moreClients.forEach(c => map.set(c.id, c));
+          const merged = Array.from(map.values());
+          computeAndSetSummary(merged);
+          return merged;
+        });
+      }
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'clients');
+      } catch (structuredErr) {
+        console.warn('Could not load more athletes:', structuredErr);
+      }
+    } finally {
+      setLoadingMoreClients(false);
+    }
+  };
 
   const openClientModal = (client: ClientAssessmentRecord) => {
     const tasks = (client.assignedTasks && client.assignedTasks.length > 0)
@@ -442,10 +653,16 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     if (!selectedClient) return;
     setIsSavingMetrics(true);
     try {
-      const updatedMetrics = { ...editableMetrics };
-      const currentUserId = auth.currentUser?.uid;
+      const clamp = (val: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(Number(val) || 0)));
+      const updatedMetrics = {
+        aimDiscipline: clamp(editableMetrics.aimDiscipline, 0, 100),
+        positioning: clamp(editableMetrics.positioning, 0, 100),
+        cooldownDiscipline: clamp(editableMetrics.cooldownDiscipline, 0, 100),
+        reactionLatencyMs: clamp(editableMetrics.reactionLatencyMs, 10, 2000),
+        vodReviewsCompleted: clamp(editableMetrics.vodReviewsCompleted, 0, 100000),
+      };
 
-      if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+      if (isCloudUser(auth.currentUser)) {
         await updateDoc(doc(db, 'clients', selectedClient.id), {
           metrics: updatedMetrics,
           updatedAt: serverTimestamp()
@@ -472,8 +689,12 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
       setIsEditingMetrics(false);
       showToast(`Telemetry metrics saved to Firestore for ${selectedClient.gamerTag}!`);
     } catch (err) {
-      console.error("Failed to save metrics:", err);
-      showToast("Notice: Could not persist metrics to Firestore. Updated locally.");
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `clients/${selectedClient.id}`);
+      } catch (structuredErr) {
+        console.warn("Failed to save metrics:", structuredErr);
+        showToast("Notice: Could not persist metrics to Firestore. Updated locally.");
+      }
       setIsEditingMetrics(false);
     } finally {
       setIsSavingMetrics(false);
@@ -493,10 +714,9 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
         return { ...t, status: nextStatus };
       }
       return t;
-    });
+    }).slice(0, 30);
 
     const completedCount = updatedTasks.filter(t => t.status === 'Completed').length;
-    const currentUserId = auth.currentUser?.uid;
 
     const updatedClient: ClientAssessmentRecord = {
       ...selectedClient,
@@ -507,7 +727,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     setSelectedClient(updatedClient);
     setClients(prev => prev.map(c => c.id === selectedClient.id ? updatedClient : c));
 
-    if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+    if (isCloudUser(auth.currentUser)) {
       try {
         await updateDoc(doc(db, 'clients', selectedClient.id), {
           assignedTasks: updatedTasks,
@@ -516,7 +736,11 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
           updatedAt: serverTimestamp()
         });
       } catch (err) {
-        console.warn("Firestore task status update notice:", err);
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `clients/${selectedClient.id}`);
+        } catch (structuredErr) {
+          console.warn("Firestore task status update notice:", structuredErr);
+        }
       }
     }
 
@@ -547,14 +771,14 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
 
     const newTask: ClientAssignedTask = {
       id: `task_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      title: newTaskTitle.trim(),
+      title: newTaskTitle.trim().slice(0, 150),
       priority: newTaskPriority,
       status: 'Pending',
       dueDate: newTaskDueDate.trim() || 'Next 48 Hours',
       assignedAt: 'Just now'
     };
 
-    const updatedTasks = [newTask, ...currentTasks];
+    const updatedTasks = [newTask, ...currentTasks].slice(0, 30);
     const completedCount = updatedTasks.filter(t => t.status === 'Completed').length;
 
     const updatedClient: ClientAssessmentRecord = {
@@ -569,8 +793,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     setNewTaskDueDate('');
     setIsAddingTask(false);
 
-    const currentUserId = auth.currentUser?.uid;
-    if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+    if (isCloudUser(auth.currentUser)) {
       try {
         await updateDoc(doc(db, 'clients', selectedClient.id), {
           assignedTasks: updatedTasks,
@@ -579,7 +802,11 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
           updatedAt: serverTimestamp()
         });
       } catch (err) {
-        console.warn("Firestore add task notice:", err);
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `clients/${selectedClient.id}`);
+        } catch (structuredErr) {
+          console.warn("Firestore add task notice:", structuredErr);
+        }
       }
     }
 
@@ -606,7 +833,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
       ? selectedClient.assignedTasks
       : getDefaultTasksForClient(selectedClient.gamerTag, selectedClient.game);
 
-    const updatedTasks = currentTasks.filter(t => t.id !== taskId);
+    const updatedTasks = currentTasks.filter(t => t.id !== taskId).slice(0, 30);
     const completedCount = updatedTasks.filter(t => t.status === 'Completed').length;
 
     const updatedClient: ClientAssessmentRecord = {
@@ -618,8 +845,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     setSelectedClient(updatedClient);
     setClients(prev => prev.map(c => c.id === selectedClient.id ? updatedClient : c));
 
-    const currentUserId = auth.currentUser?.uid;
-    if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+    if (isCloudUser(auth.currentUser)) {
       try {
         await updateDoc(doc(db, 'clients', selectedClient.id), {
           assignedTasks: updatedTasks,
@@ -628,7 +854,11 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
           updatedAt: serverTimestamp()
         });
       } catch (err) {
-        console.warn("Firestore delete task notice:", err);
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `clients/${selectedClient.id}`);
+        } catch (structuredErr) {
+          console.warn("Firestore delete task notice:", structuredErr);
+        }
       }
     }
 
@@ -646,12 +876,12 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     const newEntry: ClientActivityEntry = {
       id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       type: newActivityType,
-      description: newActivityDesc.trim(),
+      description: newActivityDesc.trim().slice(0, 300),
       timestamp: 'Just now',
-      impactScore: newActivityImpact > 0 ? newActivityImpact : undefined
+      ...(newActivityImpact > 0 ? { impactScore: newActivityImpact } : {})
     };
 
-    const updatedActivity = [newEntry, ...currentActivity];
+    const updatedActivity = [newEntry, ...currentActivity].slice(0, 30);
     const updatedClient: ClientAssessmentRecord = {
       ...selectedClient,
       recentActivity: updatedActivity,
@@ -662,8 +892,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     setNewActivityDesc('');
     setIsLoggingActivity(false);
 
-    const currentUserId = auth.currentUser?.uid;
-    if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+    if (isCloudUser(auth.currentUser)) {
       try {
         await updateDoc(doc(db, 'clients', selectedClient.id), {
           recentActivity: updatedActivity,
@@ -671,7 +900,11 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
           updatedAt: serverTimestamp()
         });
       } catch (err) {
-        console.warn("Firestore log activity notice:", err);
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `clients/${selectedClient.id}`);
+        } catch (structuredErr) {
+          console.warn("Firestore log activity notice:", structuredErr);
+        }
       }
     }
 
@@ -705,126 +938,125 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
         body: JSON.stringify({ clientId: client.id, actionType })
       });
 
-      const currentUserId = auth.currentUser?.uid;
-      const canSyncFirestore = currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_');
-
+      const canSyncFirestore = isCloudUser(auth.currentUser);
       setExecutedInterventions(prev => ({ ...prev, [interventionKey]: true }));
 
-      setClients(prev => {
-        const updatedList = prev.map(c => {
-          if (c.id !== client.id) return c;
+      let updatedClientRecord: ClientAssessmentRecord = client;
+      let firestorePatch: Record<string, unknown> | null = null;
 
-          if (actionType === 'churn_nudge') {
-            const newTask: ClientAssignedTask = {
-              id: `task_rigcheck_${Date.now()}`,
-              title: '15-Min 1-on-1 Rig Optimization & Telemetry Check',
-              priority: 'High',
-              status: 'In Progress',
-              dueDate: 'Next 24 Hours',
-              assignedAt: 'Just now'
-            };
-            const newAct: ClientActivityEntry = {
-              id: `act_nudge_${Date.now()}`,
-              type: 'note',
-              description: 'Automated coaching nudge deployed + 1-on-1 rig check scheduled.',
-              timestamp: 'Just now',
-              impactScore: 94
-            };
-            const updated: ClientAssessmentRecord = {
-              ...c,
-              status: 'on_track',
-              churnRisk: 'low',
-              lastActive: 'Just now',
-              coachAssessment: 'Coaching nudge deployed and 15-min 1-on-1 rig check scheduled.',
-              assignedTasks: [newTask, ...(c.assignedTasks || [])],
-              recentActivity: [newAct, ...(c.recentActivity || [])],
-              trainingTasksAssigned: c.trainingTasksAssigned + 1
-            };
-            if (canSyncFirestore) {
-              updateDoc(doc(db, 'clients', c.id), {
-                status: updated.status,
-                churnRisk: updated.churnRisk,
-                lastActive: updated.lastActive,
-                coachAssessment: updated.coachAssessment,
-                assignedTasks: updated.assignedTasks,
-                recentActivity: updated.recentActivity,
-                trainingTasksAssigned: updated.trainingTasksAssigned,
-                updatedAt: serverTimestamp()
-              }).catch(() => {});
-            }
-            return updated;
+      if (actionType === 'churn_nudge') {
+        const newTask: ClientAssignedTask = {
+          id: `task_rigcheck_${crypto.randomUUID().slice(0, 8)}`,
+          title: '15-Min 1-on-1 Rig Optimization & Telemetry Check',
+          priority: 'High',
+          status: 'In Progress',
+          dueDate: 'Next 24 Hours',
+          assignedAt: 'Just now'
+        };
+        const newAct: ClientActivityEntry = {
+          id: `act_nudge_${crypto.randomUUID().slice(0, 8)}`,
+          type: 'note',
+          description: 'Automated coaching nudge deployed + 1-on-1 rig check scheduled.',
+          timestamp: 'Just now',
+          impactScore: 94
+        };
+        const nextTasks = [newTask, ...(client.assignedTasks || [])].slice(0, 30);
+        const nextActivity = [newAct, ...(client.recentActivity || [])].slice(0, 30);
+        updatedClientRecord = {
+          ...client,
+          status: 'on_track',
+          churnRisk: 'low',
+          lastActive: 'Just now',
+          coachAssessment: 'Coaching nudge deployed and 15-min 1-on-1 rig check scheduled.',
+          assignedTasks: nextTasks,
+          recentActivity: nextActivity,
+          trainingTasksAssigned: nextTasks.length
+        };
+        firestorePatch = {
+          status: updatedClientRecord.status,
+          churnRisk: updatedClientRecord.churnRisk,
+          lastActive: updatedClientRecord.lastActive,
+          coachAssessment: updatedClientRecord.coachAssessment,
+          assignedTasks: nextTasks,
+          recentActivity: nextActivity,
+          trainingTasksAssigned: nextTasks.length,
+          updatedAt: serverTimestamp()
+        };
+      } else if (actionType === 'rig_preset') {
+        const newAct: ClientActivityEntry = {
+          id: `act_preset_${crypto.randomUUID().slice(0, 8)}`,
+          type: 'hardware_tune',
+          description: 'Pushed 1080p Performance Preset via Rig Optimizer — frame pacing stabilized.',
+          timestamp: 'Just now',
+          impactScore: 96
+        };
+        const nextActivity = [newAct, ...(client.recentActivity || [])].slice(0, 30);
+        const nextHardware = {
+          rigScore: Math.min(100, Math.max(client.hardwareStatus.rigScore, 85)),
+          bottleneck: '1080p Performance Preset Active',
+          fpsTargetMet: true
+        };
+        updatedClientRecord = {
+          ...client,
+          status: 'on_track',
+          churnRisk: 'low',
+          lastActive: 'Just now',
+          hardwareStatus: nextHardware,
+          coachAssessment: '1080p performance preset pushed via Rig Optimizer; frame pacing stabilized.',
+          recentActivity: nextActivity
+        };
+        firestorePatch = {
+          status: updatedClientRecord.status,
+          churnRisk: updatedClientRecord.churnRisk,
+          lastActive: updatedClientRecord.lastActive,
+          hardwareStatus: nextHardware,
+          coachAssessment: updatedClientRecord.coachAssessment,
+          recentActivity: nextActivity,
+          updatedAt: serverTimestamp()
+        };
+      } else if (actionType === 'tier_upgrade') {
+        const nextTier: UserSubscriptionTier = client.tier === 'recruit' ? 'pro' : 'syndicate';
+        const newAct: ClientActivityEntry = {
+          id: `act_upsell_${crypto.randomUUID().slice(0, 8)}`,
+          type: 'vod_review',
+          description: `Upgraded athlete pass to ${nextTier.toUpperCase()} with full VOD telemetry unlocked.`,
+          timestamp: 'Just now',
+          impactScore: 95
+        };
+        const nextActivity = [newAct, ...(client.recentActivity || [])].slice(0, 30);
+        updatedClientRecord = {
+          ...client,
+          tier: nextTier,
+          status: 'optimal',
+          lastActive: 'Just now',
+          coachAssessment: `Upgraded to ${nextTier.toUpperCase()} pass with full telemetry VOD breakdown unlocked.`,
+          recentActivity: nextActivity
+        };
+        firestorePatch = {
+          tier: updatedClientRecord.tier,
+          status: updatedClientRecord.status,
+          lastActive: updatedClientRecord.lastActive,
+          coachAssessment: updatedClientRecord.coachAssessment,
+          recentActivity: nextActivity,
+          updatedAt: serverTimestamp()
+        };
+      }
+
+      const nextList = clients.map(c => c.id === client.id ? updatedClientRecord : c);
+      setClients(nextList);
+      computeAndSetSummary(nextList);
+
+      if (canSyncFirestore && firestorePatch) {
+        try {
+          await updateDoc(doc(db, 'clients', client.id), firestorePatch);
+        } catch (fsErr) {
+          try {
+            handleFirestoreError(fsErr, OperationType.UPDATE, `clients/${client.id}`);
+          } catch (structuredErr) {
+            console.warn('Firestore intervention update notice:', structuredErr);
           }
-
-          if (actionType === 'rig_preset') {
-            const newAct: ClientActivityEntry = {
-              id: `act_preset_${Date.now()}`,
-              type: 'hardware_tune',
-              description: 'Pushed 1080p Performance Preset via Rig Optimizer — frame pacing stabilized.',
-              timestamp: 'Just now',
-              impactScore: 96
-            };
-            const updated: ClientAssessmentRecord = {
-              ...c,
-              status: 'on_track',
-              churnRisk: 'low',
-              lastActive: 'Just now',
-              hardwareStatus: {
-                rigScore: Math.max(c.hardwareStatus.rigScore, 85),
-                bottleneck: '1080p Performance Preset Active',
-                fpsTargetMet: true
-              },
-              coachAssessment: '1080p performance preset pushed via Rig Optimizer; frame pacing stabilized.',
-              recentActivity: [newAct, ...(c.recentActivity || [])]
-            };
-            if (canSyncFirestore) {
-              updateDoc(doc(db, 'clients', c.id), {
-                status: updated.status,
-                churnRisk: updated.churnRisk,
-                lastActive: updated.lastActive,
-                hardwareStatus: updated.hardwareStatus,
-                coachAssessment: updated.coachAssessment,
-                recentActivity: updated.recentActivity,
-                updatedAt: serverTimestamp()
-              }).catch(() => {});
-            }
-            return updated;
-          }
-
-          if (actionType === 'tier_upgrade') {
-            const nextTier: UserSubscriptionTier = c.tier === 'recruit' ? 'pro' : 'syndicate';
-            const newAct: ClientActivityEntry = {
-              id: `act_upsell_${Date.now()}`,
-              type: 'vod_review',
-              description: `Upgraded athlete pass to ${nextTier.toUpperCase()} with full VOD telemetry unlocked.`,
-              timestamp: 'Just now',
-              impactScore: 95
-            };
-            const updated: ClientAssessmentRecord = {
-              ...c,
-              tier: nextTier,
-              status: 'optimal',
-              lastActive: 'Just now',
-              coachAssessment: `Upgraded to ${nextTier.toUpperCase()} pass with full telemetry VOD breakdown unlocked.`,
-              recentActivity: [newAct, ...(c.recentActivity || [])]
-            };
-            if (canSyncFirestore) {
-              updateDoc(doc(db, 'clients', c.id), {
-                tier: updated.tier,
-                status: updated.status,
-                lastActive: updated.lastActive,
-                coachAssessment: updated.coachAssessment,
-                recentActivity: updated.recentActivity,
-                updatedAt: serverTimestamp()
-              }).catch(() => {});
-            }
-            return updated;
-          }
-
-          return c;
-        });
-        computeAndSetSummary(updatedList);
-        return updatedList;
-      });
+        }
+      }
 
       if (onAssignRemediationTask) {
         onAssignRemediationTask({
@@ -850,13 +1082,18 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     if (!newGamerTag.trim() || !newEmail.trim()) return;
 
     const clientId = 'cl_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
-    const currentUserId = auth.currentUser?.uid;
+    const trimmedTag = newGamerTag.trim().slice(0, 100);
+    const trimmedName = (newName.trim() || trimmedTag).slice(0, 100);
+    const trimmedEmail = newEmail.trim().slice(0, 200);
+    const defaultTasks = getDefaultTasksForClient(trimmedTag, newGame).slice(0, 30);
+    const defaultActivity = getDefaultActivityForClient(trimmedTag, newGame).slice(0, 30);
+    const joinedDate = new Date().toISOString().split('T')[0];
 
     const newClientRecord: ClientAssessmentRecord = {
       id: clientId,
-      name: newName.trim() || newGamerTag.trim(),
-      gamerTag: newGamerTag.trim(),
-      email: newEmail.trim(),
+      name: trimmedName,
+      gamerTag: trimmedTag,
+      email: trimmedEmail,
       game: newGame,
       tier: newTier,
       status: 'on_track',
@@ -878,32 +1115,50 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
       },
       coachAssessment: 'New athlete enrolled. Initial telemetry baseline pending first full VOD clinic review.',
       recommendedAction: 'Assign fundamental regimens in Locker Room; synchronize initial Google Drive replay.',
-      trainingTasksAssigned: 3,
+      trainingTasksAssigned: defaultTasks.length,
       trainingTasksCompleted: 0,
-      joinedDate: new Date().toISOString().split('T')[0],
-      progressionHistory: [{ week: 'W1', efficiency: 75, reactionMs: 165 }]
+      joinedDate,
+      progressionHistory: [{ week: 'W1', efficiency: 75, reactionMs: 165 }],
+      assignedTasks: defaultTasks,
+      recentActivity: defaultActivity
     };
 
-    // If signed into Firebase, write directly to Firestore
-    if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+    // If signed into Firebase with verified account, write full record directly to Firestore
+    if (isCloudUser(auth.currentUser)) {
       try {
         const firestorePayload = {
           id: clientId,
-          userId: currentUserId,
-          gamerTag: newGamerTag.trim(),
-          name: newName.trim() || newGamerTag.trim(),
-          email: newEmail.trim(),
+          userId: auth.currentUser!.uid,
+          gamerTag: trimmedTag,
+          name: trimmedName,
+          email: trimmedEmail,
           game: newGame,
           tier: newTier,
           status: 'on_track' as const,
           syncEfficiency: 75,
-          coachAssessment: 'New athlete enrolled. Initial telemetry baseline active.',
+          neuralCreditsUsed: 25,
+          lastActive: 'Just now',
+          churnRisk: 'low' as const,
+          hardwareStatus: newClientRecord.hardwareStatus,
+          metrics: newClientRecord.metrics,
+          coachAssessment: newClientRecord.coachAssessment,
+          recommendedAction: newClientRecord.recommendedAction,
+          trainingTasksAssigned: defaultTasks.length,
+          trainingTasksCompleted: 0,
+          joinedDate,
+          progressionHistory: newClientRecord.progressionHistory,
+          assignedTasks: defaultTasks,
+          recentActivity: defaultActivity,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         };
         await setDoc(doc(db, 'clients', clientId), firestorePayload);
       } catch (fsErr) {
-        console.warn("Firestore client creation notice:", fsErr);
+        try {
+          handleFirestoreError(fsErr, OperationType.CREATE, `clients/${clientId}`);
+        } catch (structuredErr) {
+          console.warn("Firestore client creation notice:", structuredErr);
+        }
       }
     }
 
@@ -913,9 +1168,9 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: newName || newGamerTag,
-          gamerTag: newGamerTag,
-          email: newEmail,
+          name: trimmedName,
+          gamerTag: trimmedTag,
+          email: trimmedEmail,
           game: newGame,
           tier: newTier
         })
@@ -934,7 +1189,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     setNewGamerTag('');
     setNewName('');
     setNewEmail('');
-    showToast(`Athlete ${newGamerTag} enrolled! Real Client Count updated to ${clients.length + 1}.`);
+    showToast(`Athlete ${trimmedTag} enrolled! Real Client Count updated to ${clients.length + 1}.`);
   };
 
   const handleUnenrollClient = async (clientId: string) => {
@@ -942,12 +1197,15 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     const clientName = target?.gamerTag || 'Athlete';
 
     // 1. Delete from Firestore if signed in
-    const currentUserId = auth.currentUser?.uid;
-    if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+    if (isCloudUser(auth.currentUser)) {
       try {
         await deleteDoc(doc(db, 'clients', clientId));
       } catch (err) {
-        console.warn("Firestore delete client error:", err);
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `clients/${clientId}`);
+        } catch (structuredErr) {
+          console.warn("Firestore delete client error:", structuredErr);
+        }
       }
     }
 
@@ -980,8 +1238,29 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
       });
       if (res.ok) {
         const result = await res.json();
-        setClients(prev => prev.map(c => c.id === clientId ? result.client : c));
-        setSelectedClient(result.client);
+        const updatedClient: ClientAssessmentRecord | undefined = result.client;
+        if (updatedClient) {
+          setClients(prev => prev.map(c => c.id === clientId ? updatedClient : c));
+          setSelectedClient(updatedClient);
+          if (isCloudUser(auth.currentUser)) {
+            try {
+              await updateDoc(doc(db, 'clients', clientId), {
+                coachAssessment: (updatedClient.coachAssessment || '').slice(0, 2000),
+                recommendedAction: (updatedClient.recommendedAction || '').slice(0, 2000),
+                syncEfficiency: Math.min(100, Math.max(0, Math.round(updatedClient.syncEfficiency || 75))),
+                status: updatedClient.status || 'on_track',
+                metrics: updatedClient.metrics,
+                updatedAt: serverTimestamp()
+              });
+            } catch (fsErr) {
+              try {
+                handleFirestoreError(fsErr, OperationType.UPDATE, `clients/${clientId}`);
+              } catch (structuredErr) {
+                console.warn('AI assessment Firestore sync notice:', structuredErr);
+              }
+            }
+          }
+        }
         setAssessmentSuccessMsg(result.assessmentNote || 'Telemetry recalibration complete.');
         fetchClientBase();
       }
@@ -996,16 +1275,22 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     if (!selectedClient) return;
     try {
       setIsSavingNote(true);
-      const currentUserId = auth.currentUser?.uid;
-      if (currentUserId && !currentUserId.startsWith('sandbox_') && !currentUserId.startsWith('local_')) {
+      const sanitizedAssessment = editedAssessment.slice(0, 2000);
+      const sanitizedAction = editedAction.slice(0, 2000);
+
+      if (isCloudUser(auth.currentUser)) {
         try {
           await updateDoc(doc(db, 'clients', selectedClient.id), {
-            coachAssessment: editedAssessment,
-            recommendedAction: editedAction,
+            coachAssessment: sanitizedAssessment,
+            recommendedAction: sanitizedAction,
             updatedAt: serverTimestamp()
           });
         } catch (fsErr) {
-          console.warn("Firestore update coach note notice:", fsErr);
+          try {
+            handleFirestoreError(fsErr, OperationType.UPDATE, `clients/${selectedClient.id}`);
+          } catch (structuredErr) {
+            console.warn("Firestore update coach note notice:", structuredErr);
+          }
         }
       }
 
@@ -1013,17 +1298,17 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          coachAssessment: editedAssessment,
-          recommendedAction: editedAction
+          coachAssessment: sanitizedAssessment,
+          recommendedAction: sanitizedAction
         })
       });
       if (res.ok) {
         const updated = await res.json();
         setClients(prev => prev.map(c => c.id === selectedClient.id ? { ...c, ...updated } : c));
-        setSelectedClient(prev => prev ? { ...prev, coachAssessment: editedAssessment, recommendedAction: editedAction } : null);
-        setAssessmentSuccessMsg('Coach directives updated successfully.');
+        setSelectedClient(prev => prev ? { ...prev, coachAssessment: sanitizedAssessment, recommendedAction: sanitizedAction } : null);
+        setAssessmentSuccessMsg('Coach directives updated and synced to cloud.');
       } else {
-        setSelectedClient(prev => prev ? { ...prev, coachAssessment: editedAssessment, recommendedAction: editedAction } : null);
+        setSelectedClient(prev => prev ? { ...prev, coachAssessment: sanitizedAssessment, recommendedAction: sanitizedAction } : null);
         setAssessmentSuccessMsg('Coach directives saved.');
       }
     } catch (err) {
@@ -1154,8 +1439,10 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     }
   };
 
-  // Filtered Clients
-  const filteredClients = clients.filter(c => {
+  const [clientSortBy, setClientSortBy] = useState<string>('default');
+
+  // Filtered & Sorted Clients
+  const list = clients.filter(c => {
     const matchesSearch = 
       c.gamerTag.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -1168,6 +1455,37 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
 
     return matchesSearch && matchesTier && matchesGame && matchesStatus;
   });
+
+  const filteredClients = clientSortBy === 'default' ? list : [...list].sort((a, b) => {
+    if (clientSortBy === 'status_optimal') {
+      const wA = a.status === 'optimal' ? 2 : 1;
+      const wB = b.status === 'optimal' ? 2 : 1;
+      return wB - wA || b.syncEfficiency - a.syncEfficiency;
+    }
+    if (clientSortBy === 'status_on_track') {
+      const wA = a.status === 'on_track' ? 2 : 1;
+      const wB = b.status === 'on_track' ? 2 : 1;
+      return wB - wA || b.syncEfficiency - a.syncEfficiency;
+    }
+    if (clientSortBy === 'status_bottlenecked') {
+      const wA = a.status === 'bottlenecked' ? 2 : 1;
+      const wB = b.status === 'bottlenecked' ? 2 : 1;
+      return wB - wA || b.syncEfficiency - a.syncEfficiency;
+    }
+    if (clientSortBy === 'status_at_risk') {
+      const wA = a.status === 'at_risk' ? 2 : 1;
+      const wB = b.status === 'at_risk' ? 2 : 1;
+      return wB - wA || b.syncEfficiency - a.syncEfficiency;
+    }
+    if (clientSortBy === 'sync_desc') {
+      return b.syncEfficiency - a.syncEfficiency;
+    }
+    if (clientSortBy === 'sync_asc') {
+      return a.syncEfficiency - b.syncEfficiency;
+    }
+    return 0;
+  });
+
 
   const getTierBadgeStyle = (tier: UserSubscriptionTier) => {
     switch (tier) {
@@ -1630,8 +1948,8 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
           ))}
         </div>
 
-        {/* Game Filter & View Mode Toggle */}
-        <div className="flex items-center gap-2">
+        {/* Game Filter & Sort / View Mode Toggle */}
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={selectedGame}
             onChange={(e) => setSelectedGame(e.target.value)}
@@ -1642,6 +1960,22 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
             <option value="Forza Horizon 4">Forza Horizon 4</option>
             <option value="Dishonored">Dishonored</option>
             <option value="KCD">Kingdom Come: Deliverance</option>
+          </select>
+
+          {/* Quick-Filter / Sort by Coaching Status Dropdown */}
+          <select
+            value={clientSortBy}
+            onChange={(e) => setClientSortBy(e.target.value)}
+            className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] font-mono text-cyan-300 focus:outline-none focus:border-cyan-500/50 cursor-pointer"
+            title="Quick-Filter & Sort Active Athletes by Coaching Status"
+          >
+            <option value="default">Sort: Default Order</option>
+            <option value="status_optimal">Status: Optimal First</option>
+            <option value="status_on_track">Status: On Track First</option>
+            <option value="status_bottlenecked">Status: Bottlenecked First</option>
+            <option value="status_at_risk">Status: Churn Risk First</option>
+            <option value="sync_desc">Sync Efficiency (High → Low)</option>
+            <option value="sync_asc">Sync Efficiency (Low → High)</option>
           </select>
 
           <div className="flex items-center rounded-lg bg-slate-950 border border-slate-800 p-0.5">
@@ -1671,6 +2005,58 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
         </div>
       </div>
 
+
+      {/* Batch Action Floating Toolbar */}
+      {selectedClientIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-slate-900 border border-cyan-500/60 rounded-2xl shadow-2xl animate-fade-in">
+          <div className="flex items-center gap-2.5">
+            <CheckSquare size={16} className="text-cyan-400" />
+            <span className="text-xs font-mono font-bold text-cyan-300">
+              {selectedClientIds.length} Athlete{selectedClientIds.length === 1 ? '' : 's'} Selected
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-mono text-slate-400 uppercase mr-1">Batch Update Coaching Status:</span>
+            <button
+              type="button"
+              onClick={() => handleBatchUpdateStatus('optimal')}
+              className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-mono font-bold uppercase border border-emerald-500/40 cursor-pointer"
+            >
+              Optimal Sync
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBatchUpdateStatus('on_track')}
+              className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 text-[10px] font-mono font-bold uppercase border border-cyan-500/40 cursor-pointer"
+            >
+              On Track
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBatchUpdateStatus('bottlenecked')}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] font-mono font-bold uppercase border border-amber-500/40 cursor-pointer"
+            >
+              Bottlenecked
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBatchUpdateStatus('at_risk')}
+              className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[10px] font-mono font-bold uppercase border border-rose-500/40 cursor-pointer"
+            >
+              Churn Risk
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedClientIds([])}
+              className="p-1 rounded text-slate-400 hover:text-white ml-2 cursor-pointer"
+              title="Clear Selection"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Client Telemetry & Performance Roster Table View */}
       {rosterViewMode === 'table' && (
         <div className="rounded-2xl bg-slate-900/50 border border-slate-800 overflow-hidden shadow-xl">
@@ -1689,6 +2075,15 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/80 text-[10px] font-mono uppercase text-slate-400 tracking-wider">
+                  <th className="py-3 px-3 w-10 text-center">
+                    <input
+                      type="checkbox"
+                      checked={filteredClients.length > 0 && selectedClientIds.length === filteredClients.length}
+                      onChange={handleToggleSelectAll}
+                      className="rounded border-slate-700 bg-slate-950 text-cyan-500 cursor-pointer"
+                      title="Select all filtered athletes"
+                    />
+                  </th>
                   <th className="py-3 px-4">GamerTag / Name</th>
                   <th className="py-3 px-3">Tier</th>
                   <th className="py-3 px-3">Game</th>
@@ -1724,13 +2119,24 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
                       : client.churnRisk === 'moderate'
                         ? 'text-amber-400 font-bold'
                         : 'text-emerald-400';
+                  const isRowSelected = selectedClientIds.includes(client.id);
 
                   return (
                     <tr
                       key={client.id}
                       onClick={() => openClientModal(client)}
-                      className="hover:bg-slate-800/40 transition-colors cursor-pointer group"
+                      className={`hover:bg-slate-800/40 transition-colors cursor-pointer group ${
+                        isRowSelected ? 'bg-cyan-950/20' : ''
+                      }`}
                     >
+                      <td className="py-3.5 px-3 w-10 text-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={isRowSelected}
+                          onChange={() => handleToggleSelectClient(client.id)}
+                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-white group-hover:text-cyan-400 transition-colors">
                           {client.gamerTag}
@@ -1901,6 +2307,19 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
           );
         })}
       </div>
+      )}
+
+      {hasMoreClients && isFirestoreSynced && (
+        <div className="flex justify-center pt-2">
+          <button
+            type="button"
+            disabled={loadingMoreClients}
+            onClick={handleLoadMoreClients}
+            className="px-4 py-2 rounded-xl border border-slate-800 hover:border-cyan-500/40 bg-slate-900/50 text-xs font-mono uppercase tracking-wider text-slate-300 hover:text-white cursor-pointer disabled:opacity-50"
+          >
+            {loadingMoreClients ? 'Loading athletes...' : 'Load more athletes'}
+          </button>
+        </div>
       )}
 
       {filteredClients.length === 0 && (

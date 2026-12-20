@@ -1,57 +1,60 @@
 # Security Specification & Test-Driven Design (TDD) for Buddy Sensei
 
-This document defines the zero-trust access boundaries and invariants for Buddy Sensei Firestore database, ensuring that identity spoofing, value poisoning, state shortcutting, and memory-exhaustion payloads are completely blocked by the rule fortress.
+This document defines the zero-trust access boundaries and invariants for the Buddy Sensei Firestore database, ensuring that identity spoofing, shadow-field injection, state shortcutting, and denial-of-wallet payloads are completely blocked by the security rules.
 
 ---
 
 ## 1. Data Invariants
 
-1. **User Ownership Isolation**:
-   - A user can only read and write their own User Profile matching their auth UID.
-   - A user can only read, create, update, or delete `tasks`, `clinicMarkers`, and `metaEntities` that they own (`userId == request.auth.uid`). No public viewing of other users' homework or raw analytics is allowed.
-2. **Key Sufficiency & Shadows**:
-   - Complete document creations must supply exact keys (no extra fields or hidden flags allowed).
-3. **Temporal Sanity**:
-   - All `createdAt` records are permanently immutable.
-   - All `updatedAt` update timestamps must strictly align with the server timestamp `request.time`.
-4. **Data Size Bounds**:
-   - String values must not exceed safe thresholds (e.g. 500 characters) to protect against large payloads / wallet denial attacks.
+1. **User Ownership Isolation & PII Protection**:
+   - `/users/{userId}` contains PII (`email`, account tier) and is strictly private to `isOwner(userId)`. User directory listing (`allow list`) and self-deletion (`allow delete`) are permanently disabled.
+   - Users can only read, create, update, or delete `tasks`, `goals`, `clinicMarkers`, `metaEntities`, `guides`, and `clients` that they own (`userId == request.auth.uid`). Every `allow list` rule evaluates `resource.data.userId == request.auth.uid` server-side.
+   - Standard content writes require a verified user (`request.auth.token.email_verified == true || request.auth.token.firebase.sign_in_provider == 'password'`), excluding anonymous/unverified guest sessions from mutating cloud collections.
+2. **Strict Key Allowlists & Shadow-Field Blocking**:
+   - Every `isValid*` helper enforces BOTH `data.keys().hasAll([...])` and `data.keys().hasOnly([...])` to reject undocumented/ghost fields such as `role: 'admin'` or `isAdmin: true`.
+   - Every `update` rule validates `isValid*(incoming())` AND enforces action-specific `incoming().diff(existing()).affectedKeys().hasOnly([...])` branches.
+3. **Temporal Integrity & Immutability**:
+   - `createdAt` must equal `request.time` on creation and is permanently immutable on update (`incoming().createdAt == existing().createdAt`, or preserved if legacy doc lacked `createdAt`).
+   - `updatedAt` must strictly equal `request.time` on create and update; client-fabricated timestamp strings are rejected on mutable collections.
+   - Ownership (`uid`, `userId`) and document `id` fields are immutable after creation.
+4. **Path ID & Resource Bounds (Denial-of-Wallet Guard)**:
+   - Every single-document operation (`get`, `create`, `update`, `delete`) validates `isValidId(docId)` (`<= 128` chars, `^[a-zA-Z0-9_\-]+$`).
+   - Every string field enforces strict `.size()` upper bounds (100–4000 chars depending on field).
+   - Every embedded array (`linkedTaskIds`, `assignedTasks`, `recentActivity`, `progressionHistory`, `keySteps`, `tags`) is strictly capped (`<= 50` / `<= 30` / `<= 20` / `<= 10`) and checks first-element types when non-empty.
+5. **Terminal State Locking**:
+   - `tasks`: Once `progress == 100`, tasks are sync-locked and cannot be further mutated (only deleted or inspected).
 
 ---
 
-## 2. The "Dirty Dozen" Payloads
+## 2. The "Dirty Dozen" Adversarial Payloads (Must Return `PERMISSION_DENIED`)
 
-Here are 12 JSON payloads designed to violate the security invariants. Each of these must be blocked, returning `PERMISSION_DENIED`:
+### I. Identity Spoofing & PII Leakage
+1. **The Chameleon Profile**: User `attacker_123` attempts `get` or `update` on `/users/victim_uid`, or `list` on `/users`.
+2. **The Hijacked Task**: User `attacker_123` attempts to create `/tasks/t_hijack` with `userId: "victim_uid"`.
+3. **The Unverified / Anonymous Client Write**: An anonymous session (`isAnonymous: true`, `email_verified: false`) attempts to create a record in `/clients/cl_anon` or `/tasks/t_anon`.
 
-### I. Identity Spoofing Attacks
-1. **The Chameleon profile**: User `attacker_123` attempts to create or update profile `/users/victim_uid` with victim's info.
-2. **The Hijacked Task**: User `attacker_123` tries to create/update `/tasks/task_abc` where `userId` is set to `victim_uid`.
-3. **The Proxy Marker**: User `attacker_123` tries to save a clinic marker `/clinicMarkers/mark_xyz` claiming `userId` is `victim_uid`.
+### II. Shadow Fields & Privilege Escalation
+4. **Self-Escalated Admin Role**: A signed-in user creates or updates `/users/{uid}` with extra field `{ isAdmin: true, role: "admin" }`.
+5. **Client Ghost Field**: A user creates or updates `/clients/{clientId}` with `{ secretOverride: true }` outside the `hasOnly(...)` allowlist.
+6. **Immutability Tamper**: A user updates `/clients/{clientId}` attempting to swap `userId` to another UID or overwrite `id`.
 
-### II. State Shortcutting & RBAC Escalation
-4. **Self-Escalated Admin**: An unverified, non-admin user attempts to set an `isAdmin` or `role: 'admin'` field in their user profile or tasks collection.
-5. **The Rogue Progress Bypass**: A player tries to set a task's progress to `150` percent or a negative number.
-6. **Task Hijack update**: Player edits someone else's task's priority or title.
-
-### III. System Integrity & Value Poisoning
-7. **The Terminal State Lock Pick**: Trying to update or modify a task once it is completed/synchronized at `100%` progress or labeled with a terminal synchronization marker.
-8. **The Immutable Creator Hack**: Attempting to alter the immutable `createdAt` timestamp of a task on update.
-9. **Fake Server Time**: Trying to set `updatedAt` to a client-fabricated date in the future instead of `request.time`.
+### III. State Shortcutting & Value Poisoning
+7. **The Rogue Progress Bypass**: Attempting to write `/tasks/{taskId}` with `progress: 150` or `progress: -10`.
+8. **The Terminal State Lock Pick**: Attempting to modify `progress` or `title` on a `/tasks/{taskId}` document that already has `progress == 100`.
+9. **Fake Server Timestamp**: Sending `updatedAt: "2099-01-01T00:00:00Z"` (client string) instead of `serverTimestamp()` (`request.time`) on `/users/{uid}` or `/clients/{clientId}`.
 
 ### IV. Resource Poisoning & Denial of Wallet
-10. **The Blob ID**: Attempting to write a document with an ID containing non-alphanumeric junk characters or an enormous size (e.g., a 2KB document ID).
-11. **The Giant String**: Attempting to set a title, task description, or clinic marker narrative consisting of a 1MB string.
-12. **Junk Array Field**: Writing a giant array of 1000 items on local structures.
+10. **The Blob Document ID**: Attempting to create `/goals/invalid id with spaces and 500 chars...` violating `isValidId()`.
+11. **The Giant Narrative Payload**: Attempting to write a 50,000-character `coachAssessment` on `/clients/{clientId}` or `description` on `/clinicMarkers/{markerId}`.
+12. **Unbounded Array Flood**: Attempting to write `assignedTasks` or `recentActivity` on `/clients/{clientId}` with 100+ items or invalid primitive elements (`["bad_string"]`).
 
 ---
 
-## 3. Test Rules Target Draft (Pre-validation block)
-
-Our test suite (conceptualized in `firestore.rules.test.ts`) would execute these test cases with the emulator, verifying absolute coverage.
+## 3. Emulator Verification Structure (`firestore.rules.test.ts`)
 
 ```typescript
-// Conceptual test structure inside firestore.rules.test.ts
 import { assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 
-// Test execution checks that all 12 "Dirty Dozen" test cases return PERMISSION_DENIED.
+// Verifies that all 12 adversarial "Dirty Dozen" payloads return PERMISSION_DENIED,
+// while valid action-based writes with serverTimestamp() return assertSucceeds.
 ```

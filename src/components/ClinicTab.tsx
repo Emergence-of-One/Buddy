@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { 
+import React, { useState, useEffect, useMemo } from 'react';
+import {
   Film, Play, Pause, Activity, Crosshair,
-  Bot
+  Bot, Sparkles, Plus, Trash2, AlertCircle, Send, CheckCircle2, Cloud
 } from 'lucide-react';
 import { ClinicMarker, CB2077TelemetryReport } from '../types';
 
@@ -29,110 +29,354 @@ interface ClinicCoachResponse {
   coachNote: string;
 }
 
-export const ClinicTab: React.FC = () => {
+interface VodBreakdownSummary {
+  overallScore: number;
+  positioningScore: number;
+  cooldownDiscipline: number;
+  aimStability: number;
+  recommendation: string;
+}
+
+interface ClinicTabProps {
+  markers?: ClinicMarker[];
+  onAddMarker?: (marker: Omit<ClinicMarker, 'id'>) => Promise<void> | void;
+  onDeleteMarker?: (markerId: string) => Promise<void> | void;
+  isCloudSynced?: boolean;
+}
+
+const TOTAL_DURATION_SEC = 1200; // 20:00 VOD timeline
+
+const FALLBACK_CLINIC_MARKERS: ClinicMarker[] = [
+  {
+    id: 'm_cb2077',
+    type: 'CB2077-001 Mirror Crash',
+    timestamp: '00:35',
+    confidence: 0.99,
+    description: 'Quick Resume VRAM heap deadlock during Brain Wash bridge Kabayan Foods scene (6:09 AM UTC). Photo Mode save conflict detected.',
+    category: 'cooldown'
+  },
+  {
+    id: 'm_hexakill',
+    type: 'Midtown Hexakill',
+    timestamp: '04:22',
+    confidence: 0.98,
+    description: 'Midtown right-side high-ground 45° flank by Psylocke/Thor. Gamma Overdrive timing synchronization.',
+    category: 'crosshair'
+  },
+  {
+    id: 'm2_default',
+    type: 'Gap Jump',
+    timestamp: '12:15',
+    confidence: 0.85,
+    description: 'Midtown central choke bypass executed successfully.',
+    category: 'positioning'
+  },
+  {
+    id: 'm3_default',
+    type: 'Neural Stability Drop',
+    timestamp: '18:40',
+    confidence: 0.92,
+    description: 'Response latency exceeded 12ms threshold during heavy teamfight.',
+    category: 'audio_sync'
+  }
+];
+
+const parseTimestampToSeconds = (timeStr: string): number => {
+  const parts = timeStr.split(':').map(n => Number(n));
+  if (parts.length === 2 && !Number.isNaN(parts[0]) && !Number.isNaN(parts[1])) {
+    return Math.min(TOTAL_DURATION_SEC, Math.max(0, parts[0] * 60 + parts[1]));
+  }
+  return 0;
+};
+
+const formatSeconds = (sec: number) => {
+  const clamped = Math.max(0, Math.min(TOTAL_DURATION_SEC, Math.floor(sec)));
+  const mins = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${mins.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+};
+
+export const ClinicTab: React.FC<ClinicTabProps> = ({
+  markers: propMarkers,
+  onAddMarker,
+  onDeleteMarker,
+  isCloudSynced = false,
+}) => {
+  const [localMarkers, setLocalMarkers] = useState<ClinicMarker[]>(FALLBACK_CLINIC_MARKERS);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(35); // Start at 00:35 (CB2077-001 incident)
   const [cb2077Report, setCb2077Report] = useState<CB2077TelemetryReport | null>(null);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [activeVisualMode, setActiveVisualMode] = useState<'frame_cv' | 'thumbnail' | 'hud'>('frame_cv');
+  const [visualImageError, setVisualImageError] = useState<Record<string, boolean>>({});
+
   const [coachData, setCoachData] = useState<ClinicCoachResponse | null>(null);
+  const [coachError, setCoachError] = useState<string | null>(null);
   const [consultingCoach, setConsultingCoach] = useState(false);
+  const [coachQuery, setCoachQuery] = useState('');
 
-  const [markers] = useState<ClinicMarker[]>([
-    {
-      id: "m_cb2077",
-      type: "CB2077-001 Mirror Crash",
-      timestamp: "00:35",
-      confidence: 0.99,
-      description: "Quick Resume VRAM heap deadlock during Brain Wash bridge Kabayan Foods scene (6:09 AM UTC). Photo Mode save conflict detected.",
-      category: "cooldown"
-    },
-    {
-      id: "m_hexakill",
-      type: "Midtown Hexakill",
-      timestamp: "04:22",
-      confidence: 0.98,
-      description: "Midtown right-side high-ground 45° flank by Psylocke/Thor. Gamma Overdrive timing synchronization.",
-      category: "crosshair"
-    },
-    {
-      id: "m2",
-      type: "Gap Jump",
-      timestamp: "12:15",
-      confidence: 0.85,
-      description: "Midtown central choke bypass executed successfully.",
-      category: "positioning"
-    },
-    {
-      id: "m3",
-      type: "Neural Stability Drop",
-      timestamp: "18:40",
-      confidence: 0.92,
-      description: "Response latency exceeded 12ms threshold during heavy teamfight.",
-      category: "audio_sync"
-    }
-  ]);
+  const [scanningVod, setScanningVod] = useState(false);
+  const [scanSummary, setScanSummary] = useState<VodBreakdownSummary | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const [activeMarker, setActiveMarker] = useState<ClinicMarker>(markers[0]);
+  const [isAddMarkerOpen, setIsAddMarkerOpen] = useState(false);
+  const [newMarkerType, setNewMarkerType] = useState('Precision Weave');
+  const [newMarkerDesc, setNewMarkerDesc] = useState('');
 
+  const rawMarkers = propMarkers && propMarkers.length > 0 ? propMarkers : localMarkers;
+
+  const sortedMarkers = useMemo(() => {
+    return [...rawMarkers].sort(
+      (a, b) => parseTimestampToSeconds(a.timestamp) - parseTimestampToSeconds(b.timestamp)
+    );
+  }, [rawMarkers]);
+
+  const [selectedMarkerId, setSelectedMarkerId] = useState<string>(
+    () => sortedMarkers[0]?.id || 'm_cb2077'
+  );
+
+  const activeMarker = useMemo(() => {
+    return (
+      sortedMarkers.find(m => m.id === selectedMarkerId) ||
+      sortedMarkers[0] ||
+      FALLBACK_CLINIC_MARKERS[0]
+    );
+  }, [sortedMarkers, selectedMarkerId]);
+
+  // Initial telemetry & coach load
   useEffect(() => {
-    fetch('/api/clinic/cb2077-telemetry')
-      .then(res => res.json())
-      .then(data => setCb2077Report(data))
-      .catch(err => console.error("Failed to load CB2077 telemetry", err));
+    let active = true;
 
-    fetch('/api/clinic-coach', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ timestamp: "00:35", eventType: "CB2077-001 Mirror Crash" })
-    })
-      .then(res => res.json())
-      .then(data => setCoachData(data))
-      .catch(err => console.error("Failed to load clinic coach", err));
+    const loadClinicData = async () => {
+      try {
+        const res = await fetch('/api/clinic/cb2077-telemetry');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (active) {
+          setCb2077Report(data);
+          setTelemetryError(null);
+        }
+      } catch (err) {
+        console.error('Failed to load CB2077 telemetry', err);
+        if (active) {
+          setTelemetryError('Live CB2077 telemetry offline — showing cached incident snapshot.');
+        }
+      }
+
+      try {
+        const res = await fetch('/api/clinic-coach', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ timestamp: '00:35', eventType: 'CB2077-001 Mirror Crash' })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (active) {
+          setCoachData(data);
+          setCoachError(null);
+        }
+      } catch (err) {
+        console.error('Failed to load clinic coach', err);
+        if (active) {
+          setCoachError('Clinic coach endpoint unreachable right now.');
+        }
+      }
+    };
+
+    loadClinicData();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const formatSeconds = (sec: number) => {
-    const mins = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${mins.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  // Real playback timer advancing playhead and syncing closest crossed marker
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    const timer = window.setInterval(() => {
+      setCurrentTimeSec(prev => {
+        if (prev >= TOTAL_DURATION_SEC) {
+          setIsPlaying(false);
+          return TOTAL_DURATION_SEC;
+        }
+        const nextSec = prev + 1;
+        const matchedMarker = sortedMarkers.find(
+          m => parseTimestampToSeconds(m.timestamp) === nextSec
+        );
+        if (matchedMarker) {
+          setSelectedMarkerId(matchedMarker.id);
+        }
+        return nextSec;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [isPlaying, sortedMarkers]);
+
+  const handleTogglePlay = () => {
+    if (!isPlaying && currentTimeSec >= TOTAL_DURATION_SEC) {
+      setCurrentTimeSec(0);
+    }
+    setIsPlaying(prev => !prev);
   };
 
-  const handleSeek = (timeStr: string) => {
-    const [m, s] = timeStr.split(':').map(Number);
-    const totalSec = (m || 0) * 60 + (s || 0);
+  const handleSeek = (timeStr: string, explicitMarker?: ClinicMarker) => {
+    const totalSec = parseTimestampToSeconds(timeStr);
     setCurrentTimeSec(totalSec);
-    if (timeStr === "00:35") {
+
+    const targetMarker =
+      explicitMarker ||
+      sortedMarkers.find(m => m.timestamp === timeStr) ||
+      sortedMarkers.find(m => Math.abs(parseTimestampToSeconds(m.timestamp) - totalSec) <= 3);
+
+    if (targetMarker) {
+      setSelectedMarkerId(targetMarker.id);
+    }
+
+    if (timeStr === '00:35') {
       setActiveVisualMode('frame_cv');
+    } else if (explicitMarker || targetMarker) {
+      setActiveVisualMode('hud');
     }
   };
 
-  const handleConsultCoach = async () => {
+  const handleScrubberChange = (nextSec: number) => {
+    setCurrentTimeSec(nextSec);
+    const nearbyMarker = sortedMarkers.find(
+      m => Math.abs(parseTimestampToSeconds(m.timestamp) - nextSec) <= 5
+    );
+    if (nearbyMarker) {
+      setSelectedMarkerId(nearbyMarker.id);
+    }
+  };
+
+  const handleConsultCoach = async (customPrompt?: string) => {
     setConsultingCoach(true);
+    setCoachError(null);
     try {
+      const trimmedQuery = (customPrompt ?? coachQuery).trim();
       const res = await fetch('/api/clinic-coach', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           timestamp: formatSeconds(currentTimeSec),
           eventType: activeMarker.type,
-          userQuery: `Diagnose ${activeMarker.type} at ${formatSeconds(currentTimeSec)}`
+          userQuery: trimmedQuery || `Diagnose ${activeMarker.type} at ${formatSeconds(currentTimeSec)}`
         })
       });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setCoachData(data);
+      if (trimmedQuery) setCoachQuery('');
+      setStatusNotice(`Coach telemetry updated for ${activeMarker.type} (${formatSeconds(currentTimeSec)}).`);
     } catch (err) {
-      console.error("Clinic coach request error:", err);
+      console.error('Clinic coach request error:', err);
+      setCoachError('Unable to reach Clinic Coach service. Try again shortly.');
     } finally {
       setConsultingCoach(false);
     }
   };
 
+  const handleRunVodScan = async () => {
+    setScanningVod(true);
+    setStatusNotice(null);
+    try {
+      const res = await fetch('/api/ai/vod-breakdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoName: 'Brain_Wash_Kabayan_Midtown_VOD.mp4',
+          game: 'Marvel Rivals / Cyberpunk 2077',
+          durationSeconds: TOTAL_DURATION_SEC,
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.summary) {
+        setScanSummary(data.summary);
+      }
+
+      const scannedMarkers: ClinicMarker[] = Array.isArray(data.markers) ? data.markers : [];
+      const existingTimestamps = new Set(sortedMarkers.map(m => `${m.timestamp}:${m.type}`));
+      const newUnique = scannedMarkers.filter(
+        m => !existingTimestamps.has(`${m.timestamp}:${m.type}`)
+      );
+
+      for (const marker of newUnique) {
+        if (onAddMarker) {
+          await onAddMarker({
+            type: marker.type,
+            timestamp: marker.timestamp,
+            confidence: marker.confidence,
+            description: marker.description,
+            author: marker.author || 'Sensei Vision AI',
+            category: marker.category
+          });
+        } else {
+          setLocalMarkers(prev => [...prev, marker]);
+        }
+      }
+
+      if (newUnique.length > 0) {
+        setStatusNotice(`AI VOD Scan extracted ${newUnique.length} new telemetry marker(s).`);
+      } else {
+        setStatusNotice('AI VOD Scan complete — all detected events are already indexed.');
+      }
+    } catch (err) {
+      console.error('AI VOD Scan error:', err);
+      setStatusNotice('AI VOD Scan failed to complete. Check server connection.');
+    } finally {
+      setScanningVod(false);
+    }
+  };
+
+  const handleCreateCustomMarker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMarkerType.trim() || !newMarkerDesc.trim()) return;
+
+    const currentTs = formatSeconds(currentTimeSec);
+    const payload: Omit<ClinicMarker, 'id'> = {
+      type: newMarkerType.trim(),
+      timestamp: currentTs,
+      confidence: 0.95,
+      description: newMarkerDesc.trim(),
+      author: 'Pilot Manual Mark',
+      category: 'positioning'
+    };
+
+    if (onAddMarker) {
+      await onAddMarker(payload);
+    } else {
+      const id = `m_custom_${Date.now().toString(36)}`;
+      setLocalMarkers(prev => [...prev, { ...payload, id }]);
+      setSelectedMarkerId(id);
+    }
+
+    setNewMarkerDesc('');
+    setIsAddMarkerOpen(false);
+    setStatusNotice(`Added telemetry marker "${payload.type}" at ${currentTs}.`);
+  };
+
+  const handleDeleteMarkerItem = async (markerId: string) => {
+    if (onDeleteMarker) {
+      await onDeleteMarker(markerId);
+    } else {
+      setLocalMarkers(prev => prev.filter(m => m.id !== markerId));
+    }
+    if (selectedMarkerId === markerId && sortedMarkers.length > 1) {
+      const fallback = sortedMarkers.find(m => m.id !== markerId);
+      if (fallback) setSelectedMarkerId(fallback.id);
+    }
+    setStatusNotice('Telemetry marker removed.');
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold text-white flex items-center gap-2">
-            <Film className="w-6 h-6 text-cyan-400" />
+            <Film className="w-6 h-6 text-cyan-400" aria-hidden="true" />
             The Clinic • Multimodal VOD Telemetry Player
           </h2>
           <p className="text-slate-400 text-sm">
@@ -140,17 +384,60 @@ export const ClinicTab: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={handleConsultCoach}
+            type="button"
+            onClick={handleRunVodScan}
+            disabled={scanningVod}
+            className="px-3.5 py-2.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center gap-2 disabled:opacity-50 transition-all cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" aria-hidden="true" />
+            {scanningVod ? 'Scanning VOD...' : 'AI VOD Scan'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleConsultCoach()}
             disabled={consultingCoach}
             className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-purple-500/20 disabled:opacity-50 transition-all cursor-pointer"
           >
-            <Bot className="w-4 h-4" />
-            {consultingCoach ? "Synthesizing Coach..." : "Consult Clinic Coach"}
+            <Bot className="w-4 h-4" aria-hidden="true" />
+            {consultingCoach ? 'Synthesizing Coach...' : 'Consult Clinic Coach'}
           </button>
         </div>
       </div>
+
+      {/* Status / Error Announcements */}
+      {(statusNotice || telemetryError) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`px-4 py-2.5 rounded-xl border text-xs font-mono flex items-center justify-between gap-3 ${
+            telemetryError && !statusNotice
+              ? 'bg-amber-950/40 border-amber-500/40 text-amber-300'
+              : 'bg-cyan-950/40 border-cyan-500/40 text-cyan-300'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {telemetryError && !statusNotice ? (
+              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            {statusNotice || telemetryError}
+          </span>
+          {statusNotice && (
+            <button
+              type="button"
+              onClick={() => setStatusNotice(null)}
+              aria-label="Dismiss notification"
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Player & Vision Section */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -159,44 +446,55 @@ export const ClinicTab: React.FC = () => {
           <div className="relative aspect-video rounded-2xl border border-slate-800 bg-slate-950 overflow-hidden shadow-2xl flex flex-col justify-between p-4 group">
             {/* Visual Canvas Background */}
             <div className="absolute inset-0 bg-slate-950">
-              {activeVisualMode === 'frame_cv' && (
+              {activeVisualMode === 'frame_cv' && !visualImageError.frame_cv && (
                 <img
-                  src="/frame_cv.jpg"
-                  alt="Computer Vision Analysis Frame (frame_cv.jpg)"
+                  src="/frame_cv.svg"
+                  alt="Computer Vision Analysis Frame showing Kabayan Foods bridge telemetry and CB2077-001 bounding boxes"
+                  onError={() => setVisualImageError(prev => ({ ...prev, frame_cv: true }))}
                   className="w-full h-full object-cover opacity-90 transition-opacity"
                 />
               )}
-              {activeVisualMode === 'thumbnail' && (
+              {activeVisualMode === 'thumbnail' && !visualImageError.thumbnail && (
                 <img
-                  src="/xcg_brainwash_thumb_v2.png"
-                  alt="VOD Episode Thumbnail (xcg_brainwash_thumb_v2.png)"
+                  src="/xcg_brainwash_thumb_v2.svg"
+                  alt="VOD Episode Thumbnail for Brain Wash Kabayan PISCES"
+                  onError={() => setVisualImageError(prev => ({ ...prev, thumbnail: true }))}
                   className="w-full h-full object-cover opacity-90 transition-opacity"
                 />
               )}
-              {activeVisualMode === 'hud' && (
+              {(activeVisualMode === 'hud' ||
+                (activeVisualMode === 'frame_cv' && visualImageError.frame_cv) ||
+                (activeVisualMode === 'thumbnail' && visualImageError.thumbnail)) && (
                 <div className="w-full h-full bg-gradient-to-t from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center p-6 text-center">
-                  <div className="space-y-3">
+                  <div className="space-y-3 max-w-lg">
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 text-xs font-mono">
-                      <Crosshair className="w-4 h-4" />
-                      4ms OPTICAL FLOW HUD
+                      <Crosshair className="w-4 h-4" aria-hidden="true" />
+                      4ms OPTICAL FLOW HUD • {formatSeconds(currentTimeSec)}
                     </div>
                     <div className="text-xl font-bold font-mono text-white">
-                      Midtown Hexakill Vector Track [04:22]
+                      {activeMarker.type} [{activeMarker.timestamp}]
                     </div>
-                    <p className="text-xs text-slate-400 font-mono max-w-md mx-auto">
-                      Flank Angle: 45° • Gamma Overdrive Initiation Sync • Reaction Window: 128ms
+                    <p className="text-xs text-slate-300 font-mono leading-relaxed">
+                      {activeMarker.description}
                     </p>
+                    <div className="text-[11px] text-cyan-400 font-mono">
+                      Confidence: {Math.round(activeMarker.confidence * 100)}% • Playback:{' '}
+                      {isPlaying ? 'LIVE STREAM' : 'PAUSED'}
+                    </div>
                   </div>
                 </div>
               )}
 
               {/* Grid Lines Overlay */}
-              <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#06b6d4_1px,transparent_1px)] [background-size:20px_20px] pointer-events-none" />
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 opacity-10 bg-[radial-gradient(#06b6d4_1px,transparent_1px)] [background-size:20px_20px] pointer-events-none"
+              />
             </div>
 
             {/* Top Badges & Asset View Switcher */}
             <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-mono px-3 py-1 rounded-lg bg-black/80 text-cyan-400 border border-slate-700 backdrop-blur-md">
                   BEDROCK: 400Mbps • 4ms
                 </span>
@@ -206,31 +504,41 @@ export const ClinicTab: React.FC = () => {
               </div>
 
               {/* Mode Toggle Buttons */}
-              <div className="flex items-center gap-1 bg-black/80 p-1 rounded-xl border border-slate-700 backdrop-blur-md">
+              <div
+                role="group"
+                aria-label="Visual analysis view mode"
+                className="flex items-center gap-1 bg-black/80 p-1 rounded-xl border border-slate-700 backdrop-blur-md"
+              >
                 <button
+                  type="button"
                   onClick={() => setActiveVisualMode('frame_cv')}
-                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
-                    activeVisualMode === 'frame_cv' ? 'bg-cyan-500 text-black' : 'text-slate-400 hover:text-white'
+                  aria-pressed={activeVisualMode === 'frame_cv'}
+                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                    activeVisualMode === 'frame_cv' ? 'bg-cyan-500 text-black' : 'text-slate-300 hover:text-white'
                   }`}
-                  title="View computer vision frame (frame_cv.jpg)"
+                  title="View computer vision analysis frame"
                 >
-                  frame_cv.jpg
+                  CV Frame
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveVisualMode('thumbnail')}
-                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
-                    activeVisualMode === 'thumbnail' ? 'bg-purple-500 text-black' : 'text-slate-400 hover:text-white'
+                  aria-pressed={activeVisualMode === 'thumbnail'}
+                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                    activeVisualMode === 'thumbnail' ? 'bg-purple-500 text-black' : 'text-slate-300 hover:text-white'
                   }`}
-                  title="View VOD episode poster (xcg_brainwash_thumb_v2.png)"
+                  title="View VOD episode poster"
                 >
-                  xcg_thumb.png
+                  VOD Poster
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveVisualMode('hud')}
-                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
-                    activeVisualMode === 'hud' ? 'bg-emerald-500 text-black' : 'text-slate-400 hover:text-white'
+                  aria-pressed={activeVisualMode === 'hud'}
+                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                    activeVisualMode === 'hud' ? 'bg-emerald-500 text-black' : 'text-slate-300 hover:text-white'
                   }`}
-                  title="View telemetry HUD"
+                  title="View active marker telemetry HUD"
                 >
                   HUD Scrim
                 </button>
@@ -238,43 +546,68 @@ export const ClinicTab: React.FC = () => {
             </div>
 
             {/* Bottom Controls Bar */}
-            <div className="relative z-10 bg-slate-900/95 backdrop-blur-md p-3 rounded-xl border border-slate-800 space-y-2 mt-auto">
-              {/* Scrubber Bar */}
-              <div className="relative flex items-center">
+            <div className="relative z-10 bg-slate-900/95 backdrop-blur-md p-3 rounded-xl border border-slate-800 space-y-2.5 mt-auto">
+              {/* Scrubber Bar + Interactive Marker Pins */}
+              <div className="relative flex items-center pt-2">
+                {sortedMarkers.map(marker => {
+                  const pct = (parseTimestampToSeconds(marker.timestamp) / TOTAL_DURATION_SEC) * 100;
+                  const isCurrent = activeMarker.id === marker.id;
+                  return (
+                    <button
+                      key={`pin-${marker.id}`}
+                      type="button"
+                      onClick={() => handleSeek(marker.timestamp, marker)}
+                      aria-label={`Jump to ${marker.type} at ${marker.timestamp}`}
+                      title={`${marker.type} (${marker.timestamp})`}
+                      style={{ left: `${Math.min(98, Math.max(2, pct))}%` }}
+                      className={`absolute -top-0.5 -translate-x-1/2 w-2.5 h-2.5 rounded-full border transition-transform cursor-pointer z-10 ${
+                        isCurrent
+                          ? 'bg-cyan-400 border-white scale-125 shadow-[0_0_8px_rgba(34,211,238,0.9)]'
+                          : 'bg-amber-400 border-slate-950 hover:scale-125'
+                      }`}
+                    />
+                  );
+                })}
                 <input
                   type="range"
-                  min="0"
-                  max="1200"
+                  min={0}
+                  max={TOTAL_DURATION_SEC}
                   value={currentTimeSec}
-                  onChange={(e) => setCurrentTimeSec(Number(e.target.value))}
+                  aria-label="VOD timeline scrubber"
+                  aria-valuetext={`${formatSeconds(currentTimeSec)} of 20:00`}
+                  onChange={(e) => handleScrubberChange(Number(e.target.value))}
                   className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400"
                 />
               </div>
 
-              <div className="flex items-center justify-between text-xs font-mono">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
                 <div className="flex items-center gap-3">
                   <button
-                    onClick={() => setIsPlaying(!isPlaying)}
+                    type="button"
+                    onClick={handleTogglePlay}
+                    aria-label={isPlaying ? 'Pause telemetry playback' : 'Play telemetry playback'}
                     className="p-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-bold transition-all cursor-pointer"
                   >
-                    {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                    {isPlaying ? <Pause className="w-4 h-4" aria-hidden="true" /> : <Play className="w-4 h-4" aria-hidden="true" />}
                   </button>
 
-                  <span className="text-slate-300 font-bold">
+                  <span className="text-slate-200 font-bold tabular-nums">
                     {formatSeconds(currentTimeSec)} <span className="text-slate-500">/ 20:00</span>
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={() => handleSeek("00:35")}
-                    className="px-2.5 py-1 rounded bg-red-950/90 hover:bg-red-900 text-red-300 border border-red-800/40 text-[10px] font-bold cursor-pointer"
+                    type="button"
+                    onClick={() => handleSeek('00:35')}
+                    className="px-2.5 py-1 rounded bg-red-950/90 hover:bg-red-900 text-red-200 border border-red-800/50 text-[10px] font-bold cursor-pointer"
                   >
                     Jump to 00:35 (CB2077)
                   </button>
                   <button
-                    onClick={() => handleSeek("04:22")}
-                    className="px-2.5 py-1 rounded bg-cyan-950/90 hover:bg-cyan-900 text-cyan-300 border border-cyan-800/40 text-[10px] font-bold cursor-pointer"
+                    type="button"
+                    onClick={() => handleSeek('04:22')}
+                    className="px-2.5 py-1 rounded bg-cyan-950/90 hover:bg-cyan-900 text-cyan-200 border border-cyan-800/50 text-[10px] font-bold cursor-pointer"
                   >
                     Jump to 04:22 (Hexakill)
                   </button>
@@ -283,38 +616,68 @@ export const ClinicTab: React.FC = () => {
             </div>
           </div>
 
+          {/* AI VOD Breakdown Summary Banner (if scanned) */}
+          {scanSummary && (
+            <div className="p-4 rounded-2xl border border-cyan-500/30 bg-cyan-950/20 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  AI Multimodal Breakdown Metrics
+                </h3>
+                <span className="text-xs font-mono font-bold text-white bg-cyan-500/20 border border-cyan-500/40 px-2.5 py-0.5 rounded-lg">
+                  Overall Score: {scanSummary.overallScore}/100
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-3 text-xs font-mono tabular-nums">
+                <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                  <span className="text-[10px] text-slate-400 block">POSITIONING</span>
+                  <span className="text-emerald-400 font-bold">{scanSummary.positioningScore}%</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                  <span className="text-[10px] text-slate-400 block">COOLDOWN DISCIPLINE</span>
+                  <span className="text-amber-400 font-bold">{scanSummary.cooldownDiscipline}%</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                  <span className="text-[10px] text-slate-400 block">AIM STABILITY</span>
+                  <span className="text-cyan-400 font-bold">{scanSummary.aimStability}%</span>
+                </div>
+              </div>
+              <p className="text-xs text-slate-300">{scanSummary.recommendation}</p>
+            </div>
+          )}
+
           {/* Incident Telemetry Dossier (CB2077-001) */}
           <div className="p-5 rounded-2xl border border-red-500/30 bg-slate-900/60 space-y-4 shadow-xl">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0" />
+                <div className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0" aria-hidden="true" />
                 <h3 className="text-base font-bold text-white font-mono truncate">
-                  INCIDENT REPORT: {cb2077Report?.incidentId || "CB2077-001"} ({cb2077Report?.incidentTitle || "Mirror Crash & Brain Wash Kabayan PISCES"})
+                  INCIDENT REPORT: {cb2077Report?.incidentId || 'CB2077-001'} ({cb2077Report?.incidentTitle || 'Mirror Crash & Brain Wash Kabayan PISCES'})
                 </h3>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800/40 whitespace-nowrap shrink-0">
-                {cb2077Report?.status || "Resolved (Quarantined)"}
+                {cb2077Report?.status || 'Resolved (Quarantined)'}
               </span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
               <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                <span className="text-slate-500 block text-[10px]">TIME OF CRASH</span>
+                <span className="text-slate-400 block text-[10px]">TIME OF CRASH</span>
                 <span className="text-slate-200 font-bold">
-                  {cb2077Report ? `${cb2077Report.targetTimestamp} (${cb2077Report.occurrenceTime})` : "00:35 (6:09 AM UTC)"}
+                  {cb2077Report ? `${cb2077Report.targetTimestamp} (${cb2077Report.occurrenceTime})` : '00:35 (6:09 AM UTC)'}
                 </span>
               </div>
               <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                <span className="text-slate-500 block text-[10px]">FRAME DROP</span>
-                <span className="text-red-400 font-bold">{cb2077Report?.telemetryData?.frameDrop || "60fps → 0fps (deadlock)"}</span>
+                <span className="text-slate-400 block text-[10px]">FRAME DROP</span>
+                <span className="text-red-400 font-bold">{cb2077Report?.telemetryData?.frameDrop || '60fps → 0fps (deadlock)'}</span>
               </div>
               <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                <span className="text-slate-500 block text-[10px]">VRAM SPIKE</span>
-                <span className="text-yellow-400 font-bold">{cb2077Report?.telemetryData?.vramSpikeMb ? `${cb2077Report.telemetryData.vramSpikeMb} MB` : "4,820 MB"}</span>
+                <span className="text-slate-400 block text-[10px]">VRAM SPIKE</span>
+                <span className="text-yellow-400 font-bold">{cb2077Report?.telemetryData?.vramSpikeMb ? `${cb2077Report.telemetryData.vramSpikeMb} MB` : '4,820 MB'}</span>
               </div>
               <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-                <span className="text-slate-500 block text-[10px]">CONSOLE OS BUILD</span>
-                <span className="text-cyan-400 font-bold">{cb2077Report?.telemetryData?.xboxOneOsBuild || "10.0.26100.7815"}</span>
+                <span className="text-slate-400 block text-[10px]">CONSOLE OS BUILD</span>
+                <span className="text-cyan-400 font-bold">{cb2077Report?.telemetryData?.xboxOneOsBuild || '10.0.26100.7815'}</span>
               </div>
             </div>
 
@@ -338,71 +701,190 @@ export const ClinicTab: React.FC = () => {
               </div>
             </div>
 
-            {/* Live Coach Insights from /api/clinic-coach */}
-            {coachData && (
-              <div className="p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/40 text-xs font-mono space-y-2">
-                <div className="flex items-center justify-between text-purple-300 font-bold">
-                  <span className="flex items-center gap-1.5">
-                    <Bot className="w-4 h-4 text-purple-400" />
-                    LIVE SENSEI CLINIC COACH NOTE (/api/clinic-coach):
-                  </span>
-                  <span className="text-[10px] text-purple-400">Timestamp: {coachData.timestamp}</span>
-                </div>
-                <p className="text-slate-200 font-sans leading-relaxed">
-                  {coachData.coachNote}
-                </p>
-                <div className="text-[11px] text-cyan-300 pt-1 border-t border-purple-800/40">
-                  Midtown Hexakill Advice: {coachData.analysis.midtownHexakill.technique} at {coachData.analysis.midtownHexakill.timestamp} ({coachData.analysis.midtownHexakill.cooldownWindow})
-                </div>
+            {/* Live Coach Insights & Ask Coach Input */}
+            <div className="p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/40 text-xs font-mono space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-purple-300 font-bold">
+                <span className="flex items-center gap-1.5">
+                  <Bot className="w-4 h-4 text-purple-400" aria-hidden="true" />
+                  LIVE SENSEI CLINIC COACH NOTE ({activeMarker.type})
+                </span>
+                <span className="text-[10px] text-purple-300">
+                  Timestamp: {coachData?.timestamp || formatSeconds(currentTimeSec)}
+                </span>
               </div>
-            )}
+
+              {coachError ? (
+                <p role="alert" className="text-amber-300 font-sans">
+                  {coachError}
+                </p>
+              ) : coachData ? (
+                <>
+                  <p className="text-slate-200 font-sans leading-relaxed">
+                    {coachData.coachNote}
+                  </p>
+                  <div className="text-[11px] text-cyan-300 pt-2 border-t border-purple-800/40">
+                    Midtown Hexakill Advice: {coachData.analysis.midtownHexakill.technique} at{' '}
+                    {coachData.analysis.midtownHexakill.timestamp} ({coachData.analysis.midtownHexakill.cooldownWindow})
+                  </div>
+                </>
+              ) : (
+                <p className="text-slate-400 font-sans">Loading clinic coach analysis...</p>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleConsultCoach(coachQuery);
+                }}
+                className="flex flex-col sm:flex-row gap-2 pt-1"
+              >
+                <input
+                  type="text"
+                  value={coachQuery}
+                  onChange={(e) => setCoachQuery(e.target.value)}
+                  aria-label="Ask Clinic Coach a question about the current timestamp"
+                  placeholder={`Ask Coach about ${activeMarker.type} @ ${formatSeconds(currentTimeSec)}...`}
+                  className="flex-1 px-3 py-2 rounded-lg bg-slate-950/90 border border-purple-500/30 text-slate-200 placeholder:text-slate-500 text-xs font-sans focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="submit"
+                  disabled={consultingCoach}
+                  className="px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  Ask Coach
+                </button>
+              </form>
+            </div>
           </div>
         </div>
 
         {/* Telemetry Markers Sidebar (1 Column) */}
         <div className="space-y-4">
           <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900/60 space-y-3 shadow-xl">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-white font-mono flex items-center gap-2">
-                <Activity className="w-4 h-4 text-cyan-400" />
-                VOD Markers ({markers.length})
+                <Activity className="w-4 h-4 text-cyan-400" aria-hidden="true" />
+                VOD Markers ({sortedMarkers.length})
               </h3>
-              <span className="text-[10px] font-mono text-slate-400">Click to Seek</span>
+              <div className="flex items-center gap-2">
+                {isCloudSynced && (
+                  <span
+                    className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-400"
+                    title="Synced to Firestore"
+                  >
+                    <Cloud className="w-3 h-3" aria-hidden="true" />
+                    Synced
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsAddMarkerOpen(prev => !prev)}
+                  aria-expanded={isAddMarkerOpen}
+                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-[10px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" aria-hidden="true" />
+                  Add
+                </button>
+              </div>
             </div>
 
+            {isAddMarkerOpen && (
+              <form
+                onSubmit={handleCreateCustomMarker}
+                className="p-3 rounded-xl bg-slate-950 border border-cyan-500/30 space-y-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between font-mono text-[10px] text-cyan-400">
+                  <span>NEW MARKER AT {formatSeconds(currentTimeSec)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsAddMarkerOpen(false)}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={newMarkerType}
+                  onChange={(e) => setNewMarkerType(e.target.value)}
+                  aria-label="Marker type title"
+                  placeholder="Marker title (e.g. Cooldown Waste)"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-cyan-400"
+                />
+                <textarea
+                  required
+                  rows={2}
+                  value={newMarkerDesc}
+                  onChange={(e) => setNewMarkerDesc(e.target.value)}
+                  aria-label="Marker telemetry description"
+                  placeholder="Describe the frame anomaly or coaching cue..."
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-cyan-400 resize-none"
+                />
+                <button
+                  type="submit"
+                  className="w-full py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono font-bold text-xs cursor-pointer"
+                >
+                  Save Marker @ {formatSeconds(currentTimeSec)}
+                </button>
+              </form>
+            )}
+
             <div className="space-y-2.5 max-h-[580px] overflow-y-auto pr-1 custom-scrollbar">
-              {markers.map((marker) => {
+              {sortedMarkers.map((marker) => {
                 const isSelected = activeMarker.id === marker.id;
+                const isProtectedBaseline =
+                  marker.id === 'm_cb2077' ||
+                  marker.id === 'm_hexakill' ||
+                  marker.id.endsWith('_default');
                 return (
                   <div
                     key={marker.id}
-                    onClick={() => {
-                      setActiveMarker(marker);
-                      handleSeek(marker.timestamp);
-                    }}
-                    className={`p-3 rounded-xl border transition-all cursor-pointer space-y-1.5 ${
+                    className={`rounded-xl border transition-all ${
                       isSelected
                         ? 'border-cyan-500/60 bg-cyan-950/20'
                         : 'border-slate-800 bg-slate-950/40 hover:bg-slate-950 hover:border-slate-700'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white font-mono">
-                        {marker.type}
-                      </span>
-                      <span className="text-xs font-mono font-bold text-cyan-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                        {marker.timestamp}
-                      </span>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSeek(marker.timestamp, marker)}
+                      aria-pressed={isSelected}
+                      className="w-full text-left p-3 space-y-1.5 cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white font-mono">
+                          {marker.type}
+                        </span>
+                        <span className="text-xs font-mono font-bold text-cyan-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 shrink-0">
+                          {marker.timestamp}
+                        </span>
+                      </div>
 
-                    <p className="text-xs text-slate-300 font-sans leading-relaxed">
-                      {marker.description}
-                    </p>
+                      <p className="text-xs text-slate-300 font-sans leading-relaxed">
+                        {marker.description}
+                      </p>
 
-                    <div className="flex items-center justify-between pt-1 text-[10px] font-mono text-slate-500">
-                      <span>Confidence: {Math.round(marker.confidence * 100)}%</span>
-                      {marker.author && <span>by {marker.author}</span>}
-                    </div>
+                      <div className="flex items-center justify-between pt-1 text-[10px] font-mono text-slate-400">
+                        <span>Confidence: {Math.round(marker.confidence * 100)}%</span>
+                        {marker.author && <span>by {marker.author}</span>}
+                      </div>
+                    </button>
+
+                    {!isProtectedBaseline && (
+                      <div className="px-3 pb-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMarkerItem(marker.id)}
+                          aria-label={`Delete marker ${marker.type} at ${marker.timestamp}`}
+                          className="text-[10px] font-mono text-slate-400 hover:text-red-400 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          Remove
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

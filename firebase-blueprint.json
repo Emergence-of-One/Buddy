@@ -7,11 +7,19 @@
       "properties": {
         "uid": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "The unique Firebase Auth identifier for the user."
         },
         "email": {
           "type": "string",
+          "maxLength": 200,
           "description": "User's verified email address."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Pilot call sign or display name."
         },
         "emailVerified": {
           "type": "boolean",
@@ -24,7 +32,7 @@
         },
         "preferences": {
           "type": "object",
-          "description": "User custom UI preferences and settings."
+          "description": "Bounded user custom UI preferences map (max 12 allowlisted keys matching AppSettings)."
         },
         "tier": {
           "type": "string",
@@ -48,7 +56,7 @@
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "The date-time preferences were last updated."
+          "description": "The date-time profile or preferences were last updated."
         }
       },
       "required": ["uid", "email", "createdAt"]
@@ -60,14 +68,19 @@
       "properties": {
         "id": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Unique task identifier."
         },
         "userId": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "The owner user's UID."
         },
         "title": {
           "type": "string",
+          "maxLength": 200,
           "description": "The main task description or title."
         },
         "priority": {
@@ -77,6 +90,7 @@
         },
         "game": {
           "type": "string",
+          "maxLength": 200,
           "description": "Game related to the training node."
         },
         "progress": {
@@ -86,6 +100,12 @@
         "timeSpent": {
           "type": "integer",
           "description": "Time spent in seconds on the training task."
+        },
+        "goalId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional linked TrainingGoal document ID for bidirectional goal-task tracking."
         },
         "createdAt": {
           "type": "string",
@@ -100,6 +120,64 @@
       },
       "required": ["id", "userId", "title", "priority", "game", "progress", "timeSpent", "createdAt", "updatedAt"]
     },
+    "TrainingGoal": {
+      "title": "Training Goal",
+      "description": "Strategic multi-task objective tracked in Locker Room with bidirectional task linking.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique goal identifier."
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "The owner user's UID."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Strategic goal headline."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Detailed performance target criteria."
+        },
+        "targetDate": {
+          "type": "string",
+          "maxLength": 50,
+          "description": "Target milestone completion date (YYYY-MM-DD)."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Mechanics", "Game Sense", "Hardware/Rig", "Teamwork"],
+          "description": "Strategic training domain."
+        },
+        "progress": {
+          "type": "integer",
+          "description": "Goal completion metric from 0 to 100."
+        },
+        "linkedTaskIds": {
+          "type": "array",
+          "description": "Bounded list of linked TrainingTask document IDs (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp."
+        }
+      },
+      "required": ["id", "userId", "title", "description", "targetDate", "category", "progress", "linkedTaskIds", "createdAt", "updatedAt"]
+    },
     "ClinicMarker": {
       "title": "Clinic VOD Marker",
       "description": "A tagged gameplay telemetry mark overlayed onto a user's gameplay VOD review.",
@@ -107,26 +185,33 @@
       "properties": {
         "id": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Unique marker identifier."
         },
         "userId": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "The user UID associated with the marker review."
         },
         "type": {
           "type": "string",
+          "maxLength": 200,
           "description": "VOD detection type (e.g. Precision Weave, Gap Jump)."
         },
         "timestamp": {
           "type": "string",
+          "maxLength": 50,
           "description": "VOD frame timestamp (HH:MM or MM:SS)."
         },
         "confidence": {
           "type": "number",
-          "description": "AI detection model confidence rating."
+          "description": "AI detection model confidence rating (0.0 to 1.0)."
         },
         "description": {
           "type": "string",
+          "maxLength": 1000,
           "description": "Detailed telemetry narrative."
         },
         "createdAt": {
@@ -139,28 +224,35 @@
     },
     "MetaEntity": {
       "title": "Meta Entity",
-      "description": "Tactical geometries, heroes and protocol structures.",
+      "description": "Tactical geometries, heroes, custom 3D catalogue characters, and protocol structures.",
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Unique hero/tactic entity ID."
         },
         "userId": {
           "type": "string",
-          "description": "The creator or owner user's UID (or 'global')."
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "The creator or owner user's UID."
         },
         "title": {
           "type": "string",
+          "maxLength": 200,
           "description": "Display name of the entity."
         },
         "type": {
           "type": "string",
-          "description": "Type of meta-protocol (e.g. Hero, Technology, Tactic)."
+          "maxLength": 100,
+          "description": "Type of meta-protocol (e.g. Hero, Technology, Tactic, Character)."
         },
         "description": {
           "type": "string",
-          "description": "Exploit explanation or details."
+          "maxLength": 1000,
+          "description": "Protocol explanation, config block, or details."
         },
         "status": {
           "type": "string",
@@ -169,6 +261,7 @@
         },
         "meta": {
           "type": "string",
+          "maxLength": 100,
           "description": "Name of the associated game/meta system."
         },
         "createdAt": {
@@ -179,29 +272,122 @@
       },
       "required": ["id", "userId", "title", "type", "description", "status", "meta", "createdAt"]
     },
-    "CoachedClient": {
-      "title": "Coached Client Record",
-      "description": "Athlete profile, telemetry audit, and training status enrolled in Buddy Sensei coaching.",
+    "TacticalGuide": {
+      "title": "Tactical Guide",
+      "description": "User-authored tactical guide and methodology persisted in Firestore.",
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique guide identifier."
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "The author user's UID."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Guide title."
+        },
+        "game": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Associated game title."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Macro Strategy", "Mechanics & Aim", "Economic Exploit", "Team-Up Synergy"],
+          "description": "Tactical category."
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Author callsign."
+        },
+        "verified": {
+          "type": "boolean",
+          "description": "Whether vetted by Sensei telemetry."
+        },
+        "upvotes": {
+          "type": "integer",
+          "description": "Upvote count."
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Detailed guide breakdown."
+        },
+        "keySteps": {
+          "type": "array",
+          "description": "Bounded list of actionable execution steps (max 20)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of search tags (max 10)."
+        },
+        "recommendedTier": {
+          "type": "string",
+          "enum": ["recruit", "pro", "syndicate"],
+          "description": "Recommended pass tier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp."
+        }
+      },
+      "required": ["id", "userId", "title", "game", "category", "author", "verified", "upvotes", "content", "keySteps", "tags", "recommendedTier", "createdAt", "updatedAt"]
+    },
+    "CoachedClient": {
+      "title": "Coached Client Record",
+      "description": "Athlete profile, telemetry audit, hardware profile, and training status enrolled in Buddy Sensei coaching.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Unique client record identifier."
         },
         "userId": {
           "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "The coach or manager UID managing the client."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Full display name of the athlete."
         },
         "gamerTag": {
           "type": "string",
+          "maxLength": 100,
           "description": "Player handle or gamertag."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional avatar image URL."
         },
         "email": {
           "type": "string",
+          "maxLength": 200,
           "description": "Contact email of the athlete."
         },
         "game": {
           "type": "string",
+          "maxLength": 100,
           "description": "Primary game discipline."
         },
         "tier": {
@@ -218,21 +404,62 @@
           "type": "integer",
           "description": "Overall telemetry synchronization score from 0 to 100."
         },
-        "coachAssessment": {
+        "neuralCreditsUsed": {
+          "type": "integer",
+          "description": "Total neural credits consumed by this athlete."
+        },
+        "lastActive": {
           "type": "string",
-          "description": "Coach diagnosis and strategic notes."
+          "maxLength": 100,
+          "description": "Human-readable last active indicator."
+        },
+        "churnRisk": {
+          "type": "string",
+          "enum": ["low", "moderate", "high"],
+          "description": "Assessed retention risk level."
+        },
+        "hardwareStatus": {
+          "type": "object",
+          "description": "Rig hardware telemetry map: rigScore, bottleneck, fpsTargetMet."
         },
         "metrics": {
           "type": "object",
           "description": "Diagnostic telemetry metrics: aimDiscipline, positioning, cooldownDiscipline, reactionLatencyMs, vodReviewsCompleted."
         },
+        "coachAssessment": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Coach diagnosis and strategic notes."
+        },
+        "recommendedAction": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Coach prescribed next intervention or action plan."
+        },
+        "trainingTasksAssigned": {
+          "type": "integer",
+          "description": "Total training tasks assigned."
+        },
+        "trainingTasksCompleted": {
+          "type": "integer",
+          "description": "Total training tasks completed."
+        },
+        "joinedDate": {
+          "type": "string",
+          "maxLength": 50,
+          "description": "ISO date string when enrolled."
+        },
+        "progressionHistory": {
+          "type": "array",
+          "description": "Bounded weekly efficiency and reaction latency history (max 30 entries)."
+        },
         "assignedTasks": {
           "type": "array",
-          "description": "Embedded list of coach-assigned training tasks with status and priority."
+          "description": "Bounded embedded list of coach-assigned training tasks with status and priority (max 30 entries)."
         },
         "recentActivity": {
           "type": "array",
-          "description": "Embedded list of chronological athlete activity events and milestones."
+          "description": "Bounded embedded list of chronological athlete activity events and milestones (max 30 entries)."
         },
         "createdAt": {
           "type": "string",
@@ -246,6 +473,48 @@
         }
       },
       "required": ["id", "userId", "gamerTag", "email", "game", "tier", "status", "syncEfficiency", "createdAt", "updatedAt"]
+    },
+    "ClipTelemetry": {
+      "title": "Clip Telemetry Record",
+      "description": "XCentricG Medal.tv / YouTube Shorts pipeline ingestion and promotion event synced with Project Emergence Chronicle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestamp_utc": { "type": "string", "maxLength": 64 },
+        "event": { "type": "string", "enum": ["short_uploaded", "short_promoted_public"] },
+        "pipeline": { "type": "string", "maxLength": 64 },
+        "handle": { "type": "string", "maxLength": 64 },
+        "game": { "type": "string", "maxLength": 100 },
+        "youtube_video_id": { "type": "string", "maxLength": 32 },
+        "youtube_url": { "type": "string", "maxLength": 240, "pattern": "^https://.+" },
+        "privacy_status": { "type": "string", "enum": ["public", "unlisted", "private"] },
+        "source_file": { "type": "string", "maxLength": 200 },
+        "source_sha256": { "type": "string", "maxLength": 128 },
+        "source_resolution": { "type": "string", "maxLength": 32 },
+        "ffmpeg_9x16_converted": { "type": "boolean" },
+        "gemini_model": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "tags": { "type": "array", "description": "Bounded list of up to 15 SEO tags." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "timestamp_utc", "pipeline", "handle", "game", "youtube_video_id", "youtube_url", "privacy_status", "title", "createdAt", "updatedAt"]
+    },
+    "TwitchConfig": {
+      "title": "Twitch Integration Config",
+      "description": "Non-secret operator preferences for watched Twitch logins, Discord role ID, and Chronicle Drive export settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "watchedLogins": { "type": "array", "description": "Up to 10 Twitch login handles." },
+        "discordRoleId": { "type": "string", "maxLength": 22, "pattern": "^[0-9]*$" },
+        "chronicleDriveFolderId": { "type": "string", "maxLength": 128 },
+        "vesselsCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "watchedLogins", "vesselsCount", "updatedAt"]
     }
   },
   "firestore": {
@@ -257,17 +526,33 @@
       "schema": "TrainingTask",
       "description": "Individual locker room homework tasks created by or assigned to users."
     },
+    "/goals/{goalId}": {
+      "schema": "TrainingGoal",
+      "description": "Strategic Locker Room training goals linked bidirectionally to tasks."
+    },
     "/clinicMarkers/{markerId}": {
       "schema": "ClinicMarker",
       "description": "Clinic telemetry event marks linked to gameplay analysis."
     },
     "/metaEntities/{entityId}": {
       "schema": "MetaEntity",
-      "description": "Hero roster and tactical geometrical blueprints."
+      "description": "Hero roster, custom 3D catalogue characters, and tactical geometrical blueprints."
+    },
+    "/guides/{guideId}": {
+      "schema": "TacticalGuide",
+      "description": "User-published tactical guides and verified coaching methodologies."
     },
     "/clients/{clientId}": {
       "schema": "CoachedClient",
       "description": "Coached athlete profiles and assessment records."
+    },
+    "/clipTelemetry/{recordId}": {
+      "schema": "ClipTelemetry",
+      "description": "User-scoped XCG clip pipeline ingestion and promotion telemetry records."
+    },
+    "/twitchConfigs/{userId}": {
+      "schema": "TwitchConfig",
+      "description": "Private user-scoped non-secret Twitch watch list and Chronicle export preferences."
     }
   }
 }

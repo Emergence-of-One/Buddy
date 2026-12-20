@@ -1180,6 +1180,22 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
     const { timestamp = "00:35", eventType = "Crash Anomaly", userQuery } = req.body;
     console.log(`POST /api/clinic-coach - Timestamp: ${timestamp}, Event: ${eventType}`);
 
+    const normalizedEvent = String(eventType).toLowerCase();
+    let contextualNote =
+      "Aetherium Coach verified: Follow 3-step quarantine protocol to eliminate frame drops permanently.";
+
+    if (userQuery) {
+      contextualNote = `Sensei telemetry note for "${userQuery}" (${eventType} @ ${timestamp}): Telemetry stream verified against Bedrock 400Mbps / 4ms baseline. Prioritize timing alignment and isolated cache profiles.`;
+    } else if (normalizedEvent.includes("hexakill") || normalizedEvent.includes("precision weave")) {
+      contextualNote = `Midtown Hexakill guidance (${timestamp}): Hold Gamma Overdrive until the 45° right-side flank aligns with team engage (1.2s pre-checkpoint window) to maximize chain eliminations.`;
+    } else if (normalizedEvent.includes("gap jump")) {
+      contextualNote = `Movement telemetry (${timestamp}): Right-side choke bypass cleared cleanly—chain horizontal dash immediately on apex landing to shave ~180ms off rotation time.`;
+    } else if (normalizedEvent.includes("neural") || normalizedEvent.includes("audio")) {
+      contextualNote = `Latency diagnostic (${timestamp}): Input latency spiked past 12ms during peak particle load. Lock console output to 120Hz VRR and purge background capture buffers.`;
+    } else if (normalizedEvent.includes("cb2077") || normalizedEvent.includes("crash")) {
+      contextualNote = `CB2077-001 incident (${timestamp}): Mirror reflection tear isolated to Kabayan PISCES bridge. Purge Photo Mode cache and disable Quick Resume for Cyberpunk 2077.`;
+    }
+
     res.json({
       success: true,
       timestamp,
@@ -1205,9 +1221,7 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
           cooldownWindow: "Initiate Gamma Overdrive 1.2s before payload checkpoint reach"
         }
       },
-      coachNote: userQuery 
-        ? `Sensei telemetry note for query "${userQuery}": Telemetry confirms mirror tear is isolated to Kabayan scene. Disabling Quick Resume preserves system integrity.`
-        : "Aetherium Coach verified: Follow 3-step quarantine protocol to eliminate frame drops permanently."
+      coachNote: contextualNote
     });
   });
 
@@ -1738,10 +1752,661 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
     });
   });
 
+  // =========================================================================
+  // --- TWITCH HELIX & XCG AUTOMATION SUITE ROUTES ---
+  // =========================================================================
+
+  interface CachedTwitchToken {
+    accessToken: string;
+    expiresAtMs: number;
+  }
+
+  interface TwitchAlertHistoryEntry {
+    id: string;
+    timestamp: string;
+    channel: "live_now" | "public_shorts" | "pipeline_logs";
+    title: string;
+    login?: string;
+    streamId?: string;
+    videoId?: string;
+    status: "sent" | "failed" | "skipped";
+    detail: string;
+  }
+
+  let cachedTwitchToken: CachedTwitchToken | null = null;
+  const lastStreamIdByLogin = new Map<string, string>();
+  let lastTwitchPollAt: string | null = null;
+  const twitchAlertHistory: TwitchAlertHistoryEntry[] = [];
+
+  const TWITCH_LOGIN_RE = /^[a-zA-Z0-9_]{3,25}$/;
+  const DISCORD_ROLE_ID_RE = /^\d{15,22}$/;
+  const DISCORD_ALLOWED_HOSTS = new Set([
+    "discord.com",
+    "discordapp.com",
+    "ptb.discord.com",
+    "canary.discord.com",
+  ]);
+  const DISCORD_WEBHOOK_PATH_RE = /^\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
+
+  function parseTwitchLogins(raw: unknown): string[] {
+    const fallback = (process.env.TWITCH_LOGINS || "xcentricg")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => TWITCH_LOGIN_RE.test(s));
+    const list = Array.isArray(raw)
+      ? raw
+      : typeof raw === "string"
+        ? raw.split(",")
+        : [];
+    const cleaned = Array.from(
+      new Set(
+        list
+          .map((item) => String(item).trim().toLowerCase())
+          .filter((s) => TWITCH_LOGIN_RE.test(s))
+      )
+    ).slice(0, 10);
+    return cleaned.length > 0 ? cleaned : fallback.length > 0 ? fallback : ["xcentricg"];
+  }
+
+  function validateDiscordWebhookUrl(rawUrl: string): URL | null {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== "https:") return null;
+      if (!DISCORD_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+      if (!DISCORD_WEBHOOK_PATH_RE.test(parsed.pathname)) return null;
+      if (parsed.username || parsed.password || parsed.port) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function isSafeHttpsUrl(rawUrl: unknown): string | undefined {
+    if (typeof rawUrl !== "string") return undefined;
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol === "https:") return parsed.toString();
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function resolveDiscordWebhook(channel: string, overrideUrl?: unknown): { url: URL | null; source: "env" | "override" | "missing" } {
+    if (typeof overrideUrl === "string" && overrideUrl.trim().length > 0) {
+      const valid = validateDiscordWebhookUrl(overrideUrl);
+      return { url: valid, source: valid ? "override" : "missing" };
+    }
+    const envRaw =
+      channel === "public_shorts"
+        ? process.env.DISCORD_PUBLIC_WEBHOOK_URL || ""
+        : channel === "pipeline_logs"
+          ? process.env.DISCORD_LOGS_WEBHOOK_URL || ""
+          : process.env.DISCORD_WEBHOOK_URL || process.env.DISCORD_PUBLIC_WEBHOOK_URL || "";
+    if (!envRaw.trim()) return { url: null, source: "missing" };
+    const valid = validateDiscordWebhookUrl(envRaw);
+    return { url: valid, source: valid ? "env" : "missing" };
+  }
+
+  function pushAlertLog(entry: Omit<TwitchAlertHistoryEntry, "id" | "timestamp">) {
+    twitchAlertHistory.unshift({
+      ...entry,
+      id: "al_" + Math.random().toString(36).substring(2, 9),
+      timestamp: new Date().toISOString(),
+    });
+    if (twitchAlertHistory.length > 50) {
+      twitchAlertHistory.length = 50;
+    }
+  }
+
+  async function getTwitchAppAccessToken(): Promise<string> {
+    if (cachedTwitchToken && Date.now() < cachedTwitchToken.expiresAtMs) {
+      return cachedTwitchToken.accessToken;
+    }
+    const clientId = process.env.TWITCH_CLIENT_ID?.trim();
+    const clientSecret = process.env.TWITCH_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      throw new Error("TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET are not configured on the server.");
+    }
+    const res = await fetch("https://id.twitch.tv/oauth2/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: "client_credentials",
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Twitch OAuth failed (${res.status}): ${errText.slice(0, 200)}`);
+    }
+    const data = (await res.json()) as { access_token: string; expires_in: number };
+    const ttlMs = Math.max(60, (data.expires_in || 3600) - 300) * 1000;
+    cachedTwitchToken = {
+      accessToken: data.access_token,
+      expiresAtMs: Date.now() + ttlMs,
+    };
+    return cachedTwitchToken.accessToken;
+  }
+
+  // 13. Twitch Integration Status (boolean config flags only — never leaks secrets)
+  app.get("/api/twitch/status", (_req, res) => {
+    const twitchConfigured = Boolean(
+      process.env.TWITCH_CLIENT_ID?.trim() && process.env.TWITCH_CLIENT_SECRET?.trim()
+    );
+    const discordGoLiveConfigured = Boolean(
+      validateDiscordWebhookUrl(process.env.DISCORD_WEBHOOK_URL || "")
+    );
+    const discordPublicConfigured = Boolean(
+      validateDiscordWebhookUrl(process.env.DISCORD_PUBLIC_WEBHOOK_URL || "")
+    );
+    const discordLogsConfigured = Boolean(
+      validateDiscordWebhookUrl(process.env.DISCORD_LOGS_WEBHOOK_URL || "")
+    );
+    const roleId = process.env.DISCORD_PING_ROLE_ID?.trim() || "";
+    const defaultLogins = parseTwitchLogins(process.env.TWITCH_LOGINS);
+
+    res.json({
+      twitchConfigured,
+      discordGoLiveConfigured,
+      discordPublicConfigured,
+      discordLogsConfigured,
+      discordRoleIdConfigured: DISCORD_ROLE_ID_RE.test(roleId),
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      driveFolderConfigured: Boolean(process.env.CHRONICLE_DRIVE_FOLDER_ID?.trim()),
+      defaultLogins,
+      lastPollAt: lastTwitchPollAt,
+      activeStreamStates: Object.fromEntries(lastStreamIdByLogin.entries()),
+      alertHistory: twitchAlertHistory,
+    });
+  });
+
+  // 14. Twitch Helix Live Stream + User + Clip Lookup with KV-style Deduplication
+  app.post("/api/twitch/check", async (req, res) => {
+    const logins = parseTwitchLogins(req.body?.logins);
+    const dispatchAlert = Boolean(req.body?.dispatchAlert);
+    const forceAlert = Boolean(req.body?.forceAlert);
+    const clientId = process.env.TWITCH_CLIENT_ID?.trim();
+    const clientSecret = process.env.TWITCH_CLIENT_SECRET?.trim();
+
+    if (!clientId || !clientSecret) {
+      return res.json({
+        configured: false,
+        logins,
+        checkedAt: new Date().toISOString(),
+        streams: [],
+        users: [],
+        clips: [],
+        alertsSent: [],
+        message: "Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in server environment secrets to query live Twitch Helix telemetry.",
+      });
+    }
+
+    try {
+      const token = await getTwitchAppAccessToken();
+      const headers = {
+        "Client-Id": clientId,
+        Authorization: `Bearer ${token}`,
+      };
+
+      const streamsUrl = new URL("https://api.twitch.tv/helix/streams");
+      const usersUrl = new URL("https://api.twitch.tv/helix/users");
+      for (const login of logins) {
+        streamsUrl.searchParams.append("user_login", login);
+        usersUrl.searchParams.append("login", login);
+      }
+
+      const [streamsRes, usersRes] = await Promise.all([
+        fetch(streamsUrl.toString(), { headers }),
+        fetch(usersUrl.toString(), { headers }),
+      ]);
+
+      if (!streamsRes.ok) {
+        throw new Error(`Twitch Helix streams error (${streamsRes.status})`);
+      }
+      if (!usersRes.ok) {
+        throw new Error(`Twitch Helix users error (${usersRes.status})`);
+      }
+
+      const streamsPayload = (await streamsRes.json()) as {
+        data: Array<{
+          id: string;
+          user_id: string;
+          user_login: string;
+          user_name: string;
+          game_name: string;
+          title: string;
+          viewer_count: number;
+          started_at: string;
+          thumbnail_url: string;
+          language: string;
+        }>;
+      };
+      const usersPayload = (await usersRes.json()) as {
+        data: Array<{
+          id: string;
+          login: string;
+          display_name: string;
+          description: string;
+          profile_image_url: string;
+          offline_image_url: string;
+          broadcaster_type: string;
+          created_at: string;
+        }>;
+      };
+
+      const liveStreams = streamsPayload.data || [];
+      const users = usersPayload.data || [];
+      const liveByLogin = new Map(liveStreams.map((s) => [s.user_login.toLowerCase(), s]));
+      const alertsSent: string[] = [];
+
+      // Fetch recent clips for primary broadcaster if available
+      let clips: Array<{
+        id: string;
+        url: string;
+        title: string;
+        creator_name: string;
+        view_count: number;
+        created_at: string;
+        duration: number;
+        thumbnail_url: string;
+      }> = [];
+      if (users.length > 0) {
+        const clipsUrl = new URL("https://api.twitch.tv/helix/clips");
+        clipsUrl.searchParams.set("broadcaster_id", users[0].id);
+        clipsUrl.searchParams.set("first", "6");
+        const clipsRes = await fetch(clipsUrl.toString(), { headers });
+        if (clipsRes.ok) {
+          const clipsJson = (await clipsRes.json()) as { data?: typeof clips };
+          clips = clipsJson.data || [];
+        }
+      }
+
+      // Deduplicated Go-Live Alerting (matches Cloudflare Worker STREAM_STATE KV logic)
+      for (const login of logins) {
+        const stream = liveByLogin.get(login);
+        if (!stream) {
+          lastStreamIdByLogin.delete(login);
+          continue;
+        }
+        const prevStreamId = lastStreamIdByLogin.get(login);
+        const isNewLiveSession = prevStreamId !== stream.id;
+        lastStreamIdByLogin.set(login, stream.id);
+
+        if (dispatchAlert && (isNewLiveSession || forceAlert)) {
+          const target = resolveDiscordWebhook("live_now", req.body?.webhookUrl);
+          if (!target.url) {
+            pushAlertLog({
+              channel: "live_now",
+              title: `${stream.user_name} is live`,
+              login,
+              streamId: stream.id,
+              status: "skipped",
+              detail: "DISCORD_WEBHOOK_URL is not configured.",
+            });
+            continue;
+          }
+          const thumb =
+            stream.thumbnail_url.replace("{width}", "1280").replace("{height}", "720") +
+            `?t=${Date.now()}`;
+          const payload = {
+            username: "XCG Live Alert",
+            embeds: [
+              {
+                title: `${stream.user_name} is live on Twitch!`,
+                url: `https://twitch.tv/${stream.user_login}`,
+                description: (stream.title || "(No title)").slice(0, 2000),
+                color: 0x9146ff,
+                fields: [
+                  { name: "Category", value: (stream.game_name || "Just Chatting").slice(0, 256), inline: true },
+                  { name: "Viewers", value: String(stream.viewer_count), inline: true },
+                ],
+                image: { url: thumb },
+                timestamp: stream.started_at,
+              },
+            ],
+          };
+          const discordRes = await fetch(target.url.toString(), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            redirect: "error",
+          });
+          if (discordRes.ok || discordRes.status === 204) {
+            alertsSent.push(login);
+            pushAlertLog({
+              channel: "live_now",
+              title: `${stream.user_name} is live on Twitch!`,
+              login,
+              streamId: stream.id,
+              status: "sent",
+              detail: `Posted Go-Live embed to #live-now (${target.source}).`,
+            });
+          } else {
+            pushAlertLog({
+              channel: "live_now",
+              title: `${stream.user_name} is live on Twitch!`,
+              login,
+              streamId: stream.id,
+              status: "failed",
+              detail: `Discord returned HTTP ${discordRes.status}.`,
+            });
+          }
+        }
+      }
+
+      lastTwitchPollAt = new Date().toISOString();
+      res.json({
+        configured: true,
+        logins,
+        checkedAt: lastTwitchPollAt,
+        streams: liveStreams,
+        users,
+        clips,
+        alertsSent,
+        activeStreamStates: Object.fromEntries(lastStreamIdByLogin.entries()),
+        alertHistory: twitchAlertHistory,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to contact Twitch Helix API.";
+      res.status(502).json({
+        configured: true,
+        error: msg,
+        checkedAt: new Date().toISOString(),
+        streams: [],
+        users: [],
+        clips: [],
+        alertsSent: [],
+      });
+    }
+  });
+
+  // 15. Safe Discord Webhook Dispatch (strictly allowlisted Discord hosts)
+  app.post("/api/twitch/discord/send", async (req, res) => {
+    const channelRaw = String(req.body?.channel || "pipeline_logs");
+    const channel: "live_now" | "public_shorts" | "pipeline_logs" =
+      channelRaw === "live_now" || channelRaw === "public_shorts" ? channelRaw : "pipeline_logs";
+
+    const rawWebhookUrl = req.body?.webhookUrl;
+    if (typeof rawWebhookUrl === "string" && rawWebhookUrl.trim() && !validateDiscordWebhookUrl(rawWebhookUrl)) {
+      return res.status(400).json({
+        error: "Webhook URL must be a valid https://discord.com/api/webhooks/<id>/<token> endpoint.",
+      });
+    }
+
+    const target = resolveDiscordWebhook(channel, rawWebhookUrl);
+    if (!target.url) {
+      return res.status(400).json({
+        error: `No Discord webhook configured for ${channel}. Set it in server environment secrets or supply one for this test dispatch.`,
+      });
+    }
+
+    const title = String(req.body?.title || "XCentricG Automation Suite Test").slice(0, 256);
+    const description = String(req.body?.description || "Verified embed routing from Buddy Sensei.").slice(0, 4000);
+    const embedUrl = isSafeHttpsUrl(req.body?.url);
+    const thumbnailUrl = isSafeHttpsUrl(req.body?.thumbnailUrl);
+    const imageUrl = isSafeHttpsUrl(req.body?.imageUrl);
+    const game = String(req.body?.game || "").slice(0, 100);
+    const sourceFile = String(req.body?.sourceFile || "").slice(0, 200);
+    const shaPrefix = String(req.body?.shaPrefix || "").slice(0, 24);
+    const privacy = String(req.body?.privacy || (channel === "pipeline_logs" ? "unlisted" : "public")).slice(0, 20);
+    const videoId = String(req.body?.videoId || "").slice(0, 32);
+    const tags = Array.isArray(req.body?.tags)
+      ? req.body.tags
+          .slice(0, 8)
+          .map((t: unknown) => String(t).replace(/[`#]/g, "").trim().slice(0, 40))
+          .filter(Boolean)
+      : [];
+
+    const candidateRoleId = String(req.body?.roleId || process.env.DISCORD_PING_ROLE_ID || "").trim();
+    const validRoleId = DISCORD_ROLE_ID_RE.test(candidateRoleId) ? candidateRoleId : "";
+    const isPublic = channel === "public_shorts";
+    const isLiveNow = channel === "live_now";
+    const color = isLiveNow || isPublic ? 0x9146ff : 0xf59e0b;
+
+    const fields: Array<{ name: string; value: string; inline: boolean }> = [];
+    if (isLiveNow) {
+      fields.push({ name: "Category", value: game || "Just Chatting", inline: true });
+      fields.push({ name: "Channel", value: "twitch.tv/xcentricg", inline: true });
+    } else if (isPublic) {
+      if (game) fields.push({ name: "Game", value: game, inline: true });
+      if (tags.length > 0) {
+        fields.push({
+          name: "Tags",
+          value: tags.map((t: string) => `\`#${t}\``).join(", ").slice(0, 1024),
+          inline: false,
+        });
+      }
+    } else {
+      if (game) fields.push({ name: "Game", value: game, inline: true });
+      fields.push({ name: "Visibility", value: privacy.charAt(0).toUpperCase() + privacy.slice(1), inline: true });
+      if (sourceFile) fields.push({ name: "Source File", value: `\`${sourceFile}\``, inline: false });
+      if (shaPrefix) fields.push({ name: "SHA-256 (Prefix)", value: `\`${shaPrefix}...\``, inline: true });
+      if (tags.length > 0) {
+        fields.push({
+          name: "Generated Tags",
+          value: tags.map((t: string) => `\`#${t}\``).join(", ").slice(0, 1024),
+          inline: false,
+        });
+      }
+    }
+
+    const content = isPublic
+      ? `${validRoleId ? `<@&${validRoleId}> ` : ""}New **XCentricG** Short live${embedUrl ? `: ${embedUrl}` : ""}`
+      : isLiveNow
+        ? `**XCentricG** stream alert check${embedUrl ? `: ${embedUrl}` : ""}`
+        : `**[Staging • ${privacy.toUpperCase()}]** Ready for review${embedUrl ? `: ${embedUrl}` : ""}`;
+
+    const footerLabel = isLiveNow
+      ? "XCentricG • Routed to #live-now"
+      : isPublic
+        ? "XCentricG • Routed to #xcg-shorts (public)"
+        : "XCentricG • Routed to #pipeline-logs (staging)";
+
+    const payload = {
+      username: isLiveNow ? "XCG Live Alert" : "XCG Clip Pipeline",
+      content: content.slice(0, 1900),
+      allowed_mentions: isPublic && validRoleId ? { roles: [validRoleId] } : { parse: [] },
+      embeds: [
+        {
+          title,
+          ...(embedUrl ? { url: embedUrl } : {}),
+          description,
+          color,
+          fields,
+          ...(thumbnailUrl ? { thumbnail: { url: thumbnailUrl } } : {}),
+          ...(imageUrl ? { image: { url: imageUrl } } : {}),
+          footer: { text: footerLabel },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    };
+
+    try {
+      const discordRes = await fetch(target.url.toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        redirect: "error",
+      });
+      if (!discordRes.ok && discordRes.status !== 204) {
+        const errBody = await discordRes.text();
+        pushAlertLog({
+          channel,
+          title,
+          videoId: videoId || undefined,
+          status: "failed",
+          detail: `Discord HTTP ${discordRes.status}: ${errBody.slice(0, 120)}`,
+        });
+        return res.status(502).json({
+          error: `Discord webhook returned HTTP ${discordRes.status}.`,
+        });
+      }
+      pushAlertLog({
+        channel,
+        title,
+        videoId: videoId || undefined,
+        status: "sent",
+        detail: `Dispatched to ${footerLabel.replace("XCentricG • Routed to ", "")} (${target.source}).`,
+      });
+      res.json({ success: true, channel, source: target.source, alertHistory: twitchAlertHistory });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Network error posting to Discord webhook.";
+      pushAlertLog({
+        channel,
+        title,
+        videoId: videoId || undefined,
+        status: "failed",
+        detail: msg.slice(0, 120),
+      });
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // 16. Gemini ShortMetadata Generator (mirrors xcg_clip_pipeline.py ShortMetadata schema)
+  app.post("/api/twitch/generate-short-metadata", async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: "GEMINI_API_KEY is not configured on the server. Add it in Secrets to generate Shorts metadata automatically.",
+      });
+    }
+
+    const game = String(req.body?.game || "Gaming").trim().slice(0, 100);
+    const sourceFile = String(req.body?.sourceFile || "highlight_clip.mp4").trim().slice(0, 200);
+    const notes = String(req.body?.notes || "").trim().slice(0, 800);
+
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = [
+        `Generate YouTube Shorts metadata for the gaming channel XCentricG (XCG).`,
+        `Detected game folder: "${game}".`,
+        `Source clip filename: "${sourceFile}".`,
+        notes ? `Moment notes: ${notes}` : "",
+        `Return ONLY valid JSON with keys:`,
+        `- "title": catchy YouTube Shorts title under 70 chars including #Shorts`,
+        `- "description": concise 2-line description including #XCentricG and #Shorts`,
+        `- "tags": array of 8 to 12 relevant gaming SEO tags without # symbols`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          temperature: 0.7,
+        },
+      });
+
+      const rawText = (response.text || "").trim();
+      const parsed = JSON.parse(rawText) as {
+        title?: string;
+        description?: string;
+        tags?: unknown[];
+      };
+
+      const title = String(parsed.title || `${game} Highlight Clip #Shorts`).slice(0, 100);
+      const description = String(
+        parsed.description || `Highlight clip from XCentricG in ${game}.\n#XCentricG #Shorts`
+      ).slice(0, 1000);
+      const tags = Array.isArray(parsed.tags)
+        ? parsed.tags
+            .map((t) => String(t).replace(/^#/, "").trim())
+            .filter(Boolean)
+            .slice(0, 12)
+        : [game.replace(/\s+/g, ""), "XCentricG", "Gaming", "Highlights", "Shorts"];
+
+      res.json({
+        model: "gemini-2.5-flash",
+        metadata: { title, description, tags },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to synthesize metadata with Gemini.";
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // 17. Parameterized Cloudflare Worker & Windows Task Scheduler Export Bundle
+  app.get("/api/twitch/worker-bundle", (req, res) => {
+    const logins = parseTwitchLogins(req.query.logins);
+    const driveFolder = String(req.query.driveFolderId || process.env.CHRONICLE_DRIVE_FOLDER_ID || "your_target_drive_folder_id_here")
+      .replace(/[^a-zA-Z0-9_-]/g, "")
+      .slice(0, 128);
+    const roleIdRaw = String(req.query.roleId || "").trim();
+    const roleId = DISCORD_ROLE_ID_RE.test(roleIdRaw) ? roleIdRaw : "123456789012345678";
+
+    const wranglerJsonc = `{
+  "name": "twitch-live-alert",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "triggers": {
+    "crons": ["*/2 * * * *"]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "STREAM_STATE",
+      "id": "<YOUR_KV_NAMESPACE_ID>"
+    }
+  ],
+  "vars": {
+    "TWITCH_LOGINS": "${logins.join(",")}"
+  }
+}`;
+
+    const envTemplate = `# --- Gemini AI Studio ---
+GEMINI_API_KEY=your_gemini_api_key_here
+
+# --- Discord Webhooks & Role Ping ---
+DISCORD_PUBLIC_WEBHOOK_URL=https://discord.com/api/webhooks/YOUR_PUBLIC_ID/YOUR_PUBLIC_TOKEN
+DISCORD_LOGS_WEBHOOK_URL=https://discord.com/api/webhooks/YOUR_PRIVATE_LOGS_ID/YOUR_PRIVATE_LOGS_TOKEN
+DISCORD_PING_ROLE_ID=${roleId}
+
+# --- Project Emergence Chronicle Drive Sync ---
+ENABLE_CHRONICLE_DRIVE_SYNC=true
+CHRONICLE_DRIVE_FOLDER_ID=${driveFolder || "your_target_drive_folder_id_here"}`;
+
+    const powershellTask = `$Action = New-ScheduledTaskAction \`
+  -Execute "C:\\Path\\To\\Your\\pythonw.exe" \`
+  -Argument "C:\\Path\\To\\Your\\xcg_clip_pipeline.py" \`
+  -WorkingDirectory "C:\\Path\\To\\Your"
+
+$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+
+$Settings = New-ScheduledTaskSettingsSet \`
+  -AllowStartIfOnBatteries \`
+  -DontStopIfGoingOnBatteries \`
+  -ExecutionTimeLimit (New-TimeSpan -Days 0) \`
+  -RestartCount 3 \`
+  -RestartInterval (New-TimeSpan -Minutes 1)
+
+Register-ScheduledTask \`
+  -TaskName "XCG-Clip-Pipeline" \`
+  -Action $Action \`
+  -Trigger $Trigger \`
+  -Settings $Settings`;
+
+    res.json({
+      logins,
+      wranglerJsonc,
+      envTemplate,
+      powershellTask,
+      deployCommands: [
+        "npx wrangler secret put TWITCH_CLIENT_ID",
+        "npx wrangler secret put TWITCH_CLIENT_SECRET",
+        "npx wrangler secret put DISCORD_WEBHOOK_URL",
+        "npx wrangler deploy",
+      ].join("\n"),
+    });
+  });
+
   // --- Vite Middleware ---
 
   const isProd = process.env.NODE_ENV === "production";
   console.log(`[Aetherium] Mode: ${isProd ? "production" : "development"}`);
+
 
   if (!isProd) {
     const vite = await createViteServer({

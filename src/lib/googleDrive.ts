@@ -114,16 +114,85 @@ export const fetchDriveFiles = async (accessToken: string, searchQuery: string =
   return data.files || [];
 };
 
+export const ensureDriveFolderPath = async (
+  accessToken: string,
+  folderPath: string
+): Promise<string | null> => {
+  const segments = folderPath
+    .split('/')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  if (segments.length === 0) return null;
+
+  let parentId: string | null = null;
+
+  for (const segment of segments) {
+    const escapedName = segment.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    let query = `name = '${escapedName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    if (parentId) {
+      query += ` and '${parentId}' in parents`;
+    } else {
+      query += ` and 'root' in parents`;
+    }
+
+    const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,name)&pageSize=1`;
+    const searchRes = await fetch(searchUrl, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (!searchRes.ok) {
+      const errData = await searchRes.json().catch(() => ({}));
+      throw new Error(errData.error?.message || `Failed to search Google Drive folder "${segment}"`);
+    }
+
+    const searchData = await searchRes.json();
+    if (Array.isArray(searchData.files) && searchData.files.length > 0) {
+      parentId = searchData.files[0].id;
+      continue;
+    }
+
+    const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: segment,
+        mimeType: 'application/vnd.google-apps.folder',
+        ...(parentId ? { parents: [parentId] } : {}),
+      }),
+    });
+
+    if (!createRes.ok) {
+      const errData = await createRes.json().catch(() => ({}));
+      throw new Error(errData.error?.message || `Failed to create Google Drive folder "${segment}"`);
+    }
+
+    const createdFolder = await createRes.json();
+    parentId = createdFolder.id;
+  }
+
+  return parentId;
+};
+
 export const createDriveFile = async (
   accessToken: string,
   fileName: string,
   content: string,
-  mimeType: string = 'text/plain'
+  mimeType: string = 'text/plain',
+  parentFolderId?: string | null
 ): Promise<DriveFileItem> => {
-  const metadata = {
+  const metadata: { name: string; mimeType: string; parents?: string[] } = {
     name: fileName,
     mimeType: mimeType,
   };
+  if (parentFolderId) {
+    metadata.parents = [parentFolderId];
+  }
 
   const boundary = 'foo_bar_baz';
   const delimiter = `\r\n--${boundary}\r\n`;
@@ -138,7 +207,7 @@ export const createDriveFile = async (
     content +
     closeDelimiter;
 
-  const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,createdTime', {
+  const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,createdTime,parents', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,

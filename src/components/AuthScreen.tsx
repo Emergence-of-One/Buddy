@@ -5,7 +5,9 @@ import {
   configureAuthPersistence, 
   saveRememberedEmail, 
   getRememberedEmail, 
-  isAuthPersistenceEnabled 
+  isAuthPersistenceEnabled,
+  handleFirestoreError,
+  OperationType
 } from '../lib/firebase';
 import { 
   signInWithEmailAndPassword, 
@@ -181,29 +183,53 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
   };
 
   const handleBootstrapUserData = async (uid: string, userEmail: string, displayName?: string | null) => {
+    if (!uid || auth.currentUser?.isAnonymous || uid.startsWith('sandbox_') || uid.startsWith('local_')) return;
     if (BOOTSTRAPPED_UIDS.has(uid)) return;
     BOOTSTRAPPED_UIDS.add(uid);
 
-    // 1. Create User Document Profile in Firestore
+    // 1. Create User Document Profile in Firestore matching hardened rules
     const userDocRef = doc(db, 'users', uid);
     try {
       const userDoc = await getDoc(userDocRef);
       if (!userDoc.exists()) {
         const batch = writeBatch(db);
+        const uidSuffix = uid.substring(0, 5);
+        const goalId = `g1_${uidSuffix}`;
+        const task1Id = `t1_${uidSuffix}`;
+        const task2Id = `t2_${uidSuffix}`;
+        const task3Id = `t3_${uidSuffix}`;
         
-        // Write profile doc
+        // Write profile doc with complete schema fields & server timestamps
         batch.set(userDocRef, {
           uid,
           email: userEmail || 'user@aetherium.io',
-          displayName: displayName || 'Pilot',
-          createdAt: serverTimestamp()
+          displayName: (displayName || 'Pilot').slice(0, 100),
+          tier: 'recruit',
+          subscriptionStatus: 'free',
+          neuralCredits: 5,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+
+        // Seed initial strategic goal
+        batch.set(doc(db, 'goals', goalId), {
+          id: goalId,
+          userId: uid,
+          title: "Master Baseline Telemetry & Precision Drills",
+          description: "Establish calibrated mechanics and economic consistency across core competitive titles.",
+          targetDate: "2026-12-31",
+          category: "Mechanics",
+          progress: 60,
+          linkedTaskIds: [task1Id, task2Id],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
         });
 
         // Seed initial tasks
         const initialTasks = [
-          { id: `t1_${uid.substring(0, 5)}`, title: "RPM Management", priority: "High", game: "Forza Horizon 4", progress: 65, userId: uid, timeSpent: 0, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-          { id: `t2_${uid.substring(0, 5)}`, title: "Stealth Architecture", priority: "Medium", game: "Dishonored", progress: 40, userId: uid, timeSpent: 0, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-          { id: `t3_${uid.substring(0, 5)}`, title: "Economic Optimization", priority: "Low", game: "KCD", progress: 95, userId: uid, timeSpent: 0, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }
+          { id: task1Id, title: "RPM Management", priority: "High", game: "Forza Horizon 4", progress: 65, userId: uid, timeSpent: 0, goalId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+          { id: task2Id, title: "Stealth Architecture", priority: "Medium", game: "Dishonored", progress: 40, userId: uid, timeSpent: 0, goalId, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+          { id: task3Id, title: "Economic Optimization", priority: "Low", game: "KCD", progress: 95, userId: uid, timeSpent: 0, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }
         ];
         initialTasks.forEach(task => {
           batch.set(doc(db, 'tasks', task.id), task);
@@ -211,9 +237,9 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
 
         // Seed initial clinic markers
         const initialMarkers = [
-          { id: `m1_${uid.substring(0, 5)}`, type: "Precision Weave", timestamp: "04:22", confidence: 0.98, description: "Frame-perfect input synchronization detected.", userId: uid, createdAt: serverTimestamp() },
-          { id: `m2_${uid.substring(0, 5)}`, type: "Gap Jump", timestamp: "12:15", confidence: 0.85, description: "Midtown right-side bypass executed successfully.", userId: uid, createdAt: serverTimestamp() },
-          { id: `m3_${uid.substring(0, 5)}`, type: "Lore Extraction", timestamp: "01:05", confidence: 1.0, description: "Hidden text fragment decoded successfully.", userId: uid, createdAt: serverTimestamp() }
+          { id: `m1_${uidSuffix}`, type: "Precision Weave", timestamp: "04:22", confidence: 0.98, description: "Frame-perfect input synchronization detected.", userId: uid, createdAt: serverTimestamp() },
+          { id: `m2_${uidSuffix}`, type: "Gap Jump", timestamp: "12:15", confidence: 0.85, description: "Midtown right-side bypass executed successfully.", userId: uid, createdAt: serverTimestamp() },
+          { id: `m3_${uidSuffix}`, type: "Lore Extraction", timestamp: "01:05", confidence: 1.0, description: "Hidden text fragment decoded successfully.", userId: uid, createdAt: serverTimestamp() }
         ];
         initialMarkers.forEach(marker => {
           batch.set(doc(db, 'clinicMarkers', marker.id), marker);
@@ -221,9 +247,9 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
 
         // Seed initial meta entities
         const initialEntities = [
-          { id: `e1_${uid.substring(0, 5)}`, title: "Psylocke", type: "Hero", description: "High-mobility assassin. Hexakill threshold: 92%.", status: "Synced", meta: "Marvel Rivals", userId: uid, createdAt: serverTimestamp() },
-          { id: `e2_${uid.substring(0, 5)}`, title: "The Void Engine", type: "Technology", description: "A core drive using negative-mass fluctuations for FTL.", status: "Synced", meta: "Aetherium", userId: uid, createdAt: serverTimestamp() },
-          { id: `e3_${uid.substring(0, 5)}`, title: "Bari Barrier", type: "Tactic", description: "Defensive perimeter setup with 99.8% energy integrity.", status: "Pending", meta: "Aetherium", userId: uid, createdAt: serverTimestamp() }
+          { id: `e1_${uidSuffix}`, title: "Psylocke", type: "Hero", description: "High-mobility assassin. Hexakill threshold: 92%.", status: "Synced", meta: "Marvel Rivals", userId: uid, createdAt: serverTimestamp() },
+          { id: `e2_${uidSuffix}`, title: "The Void Engine", type: "Technology", description: "A core drive using negative-mass fluctuations for FTL.", status: "Synced", meta: "Aetherium", userId: uid, createdAt: serverTimestamp() },
+          { id: `e3_${uidSuffix}`, title: "Bari Barrier", type: "Tactic", description: "Defensive perimeter setup with 99.8% energy integrity.", status: "Pending", meta: "Aetherium", userId: uid, createdAt: serverTimestamp() }
         ];
         initialEntities.forEach(entity => {
           batch.set(doc(db, 'metaEntities', entity.id), entity);
@@ -232,7 +258,11 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
         await batch.commit();
       }
     } catch (err) {
-      console.warn("Bootstrap user profile notice:", err);
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+      } catch (structuredErr) {
+        console.warn("Bootstrap user profile notice:", structuredErr);
+      }
     }
   };
 
@@ -301,7 +331,6 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
     try {
       const userCredential = await signInAnonymously(auth);
       await updateProfile(userCredential.user, { displayName: 'Cyber Pilot (Guest)' });
-      await handleBootstrapUserData(userCredential.user.uid, 'guest@aetherium.io', 'Cyber Pilot (Guest)');
       onAuthSuccess();
     } catch (err: unknown) {
       console.warn("Guest auth server notice, defaulting to instant Sandbox mode:", err);

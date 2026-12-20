@@ -1,9 +1,23 @@
-import React, { useReducer, useState, useEffect } from 'react';
+import React, { useReducer, useState, useEffect, useRef } from 'react';
 import { 
-  Shield, Zap, Trophy, Link,
-  Layers, X
+  Shield, Zap, Trophy, Link, Plus,
+  Layers, X, Trash2, RefreshCw, AlertTriangle, Check
 } from 'lucide-react';
-import { TrainingGoal, TrainingTaskWithGoal, TaskGoalLinkState, TaskGoalAction } from '../types';
+import {
+  collection,
+  query,
+  where,
+  orderBy,
+  limit,
+  onSnapshot,
+  doc,
+  setDoc,
+  writeBatch,
+  deleteField,
+  serverTimestamp
+} from 'firebase/firestore';
+import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
+import { TrainingGoal, TrainingTask, TrainingTaskWithGoal, TaskGoalLinkState, TaskGoalAction } from '../types';
 
 interface TeamUpSynergy {
   name: string;
@@ -88,8 +102,39 @@ const INITIAL_TASKS: TrainingTaskWithGoal[] = [
   }
 ];
 
-function taskGoalReducer(state: TaskGoalLinkState, action: TaskGoalAction): TaskGoalLinkState {
+type ExtendedTaskGoalAction =
+  | TaskGoalAction
+  | { type: 'DELETE_TASK'; taskId: string }
+  | { type: 'FORCE_SYNC_TASK'; taskId: string }
+  | { type: 'SET_GOALS'; goals: TrainingGoal[] }
+  | { type: 'DELETE_GOAL'; goalId: string }
+  | { type: 'SYNC_EXTERNAL_TASKS'; tasks: TrainingTaskWithGoal[] };
+
+function taskGoalReducer(state: TaskGoalLinkState, action: ExtendedTaskGoalAction): TaskGoalLinkState {
   switch (action.type) {
+    case 'SET_GOALS': {
+      return {
+        ...state,
+        goals: action.goals
+      };
+    }
+
+    case 'DELETE_GOAL': {
+      const { goalId } = action;
+      return {
+        ...state,
+        goals: state.goals.filter(g => g.id !== goalId),
+        tasks: state.tasks.map(t => t.goalId === goalId ? { ...t, goalId: undefined } : t)
+      };
+    }
+
+    case 'SYNC_EXTERNAL_TASKS': {
+      return {
+        ...state,
+        tasks: action.tasks
+      };
+    }
+
     case 'BULK_LINK_TASKS': {
       const { goalId, taskIds } = action;
       // Set O1 optimization using Set
@@ -108,7 +153,7 @@ function taskGoalReducer(state: TaskGoalLinkState, action: TaskGoalAction): Task
         if (goal.id === goalId) {
           const currentIds = new Set(goal.linkedTaskIds);
           taskIds.forEach(id => currentIds.add(id));
-          return { ...goal, linkedTaskIds: Array.from(currentIds) };
+          return { ...goal, linkedTaskIds: Array.from(currentIds).slice(0, 50) };
         } else {
           // Remove if assigned to another goal
           return {
@@ -135,6 +180,27 @@ function taskGoalReducer(state: TaskGoalLinkState, action: TaskGoalAction): Task
           ...g,
           linkedTaskIds: g.linkedTaskIds.filter(id => id !== taskId)
         }))
+      };
+    }
+
+    case 'DELETE_TASK': {
+      const { taskId } = action;
+      return {
+        ...state,
+        tasks: state.tasks.filter(t => t.id !== taskId),
+        selectedTaskIds: state.selectedTaskIds.filter(id => id !== taskId),
+        goals: state.goals.map(g => ({
+          ...g,
+          linkedTaskIds: g.linkedTaskIds.filter(id => id !== taskId)
+        }))
+      };
+    }
+
+    case 'FORCE_SYNC_TASK': {
+      // Mark or bump progress/sync timestamp for the task
+      return {
+        ...state,
+        tasks: state.tasks.map(t => t.id === action.taskId ? { ...t, progress: Math.max(t.progress, 100) } : t)
       };
     }
 
@@ -182,18 +248,59 @@ function taskGoalReducer(state: TaskGoalLinkState, action: TaskGoalAction): Task
   }
 }
 
-export const LockerRoomTab: React.FC = () => {
+interface LockerRoomTabProps {
+  externalTasks?: TrainingTaskWithGoal[];
+  isCloudSynced?: boolean;
+  onCreateTask?: (task: Omit<TrainingTask, 'id'>) => Promise<void>;
+  onUpdateTaskProgress?: (taskId: string, progress: number) => Promise<void>;
+  onDeleteTask?: (taskId: string) => Promise<void>;
+}
+
+export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
+  externalTasks,
+  isCloudSynced = false,
+  onUpdateTaskProgress,
+  onDeleteTask,
+}) => {
   const [state, dispatch] = useReducer(taskGoalReducer, {
-    tasks: INITIAL_TASKS,
+    tasks: externalTasks && externalTasks.length > 0 ? externalTasks : INITIAL_TASKS,
     goals: INITIAL_GOALS,
     selectedTaskIds: []
   });
+
+  const cloudGoalIdsRef = useRef<Set<string>>(new Set());
 
   const [teamUps, setTeamUps] = useState<TeamUpSynergy[]>([]);
   const [selectedGoalId, setSelectedGoalId] = useState<string>(INITIAL_GOALS[0].id);
   const [isLongPressModalOpen, setIsLongPressModalOpen] = useState(false);
   const [longPressItem, setLongPressItem] = useState<TrainingTaskWithGoal | TrainingGoal | null>(null);
   const [pressTimer, setPressTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
+
+  // Create Goal Modal State
+  const [isNewGoalModalOpen, setIsNewGoalModalOpen] = useState(false);
+  const [newGoalTitle, setNewGoalTitle] = useState('');
+  const [newGoalDescription, setNewGoalDescription] = useState('');
+  const [newGoalTargetDate, setNewGoalTargetDate] = useState('2026-12-01');
+  const [newGoalCategory, setNewGoalCategory] = useState<TrainingGoal['category']>('Game Sense');
+  const [isSavingGoal, setIsSavingGoal] = useState(false);
+
+  // Confirmation Modal State for Deleting or Forcing Task Sync
+  const [confirmModalState, setConfirmModalState] = useState<{
+    isOpen: boolean;
+    action: 'delete' | 'sync' | null;
+    task: TrainingTaskWithGoal | null;
+  }>({
+    isOpen: false,
+    action: null,
+    task: null,
+  });
+
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
 
   useEffect(() => {
     fetch('/api/meta/teamups')
@@ -202,16 +309,346 @@ export const LockerRoomTab: React.FC = () => {
       .catch(err => console.error("Failed to load team-ups", err));
   }, []);
 
-  const handleBulkLink = () => {
-    if (state.selectedTaskIds.length === 0 || !selectedGoalId) return;
-    dispatch({
-      type: 'BULK_LINK_TASKS',
-      goalId: selectedGoalId,
-      taskIds: state.selectedTaskIds
-    });
+  // Synchronize tasks from App.tsx Firestore state
+  useEffect(() => {
+    if (externalTasks) {
+      dispatch({ type: 'SYNC_EXTERNAL_TASKS', tasks: externalTasks });
+    }
+  }, [externalTasks]);
+
+  // Real-time /goals Firestore subscription for cloud users
+  useEffect(() => {
+    const currentUser = auth.currentUser;
+    if (!isCloudSynced || !isCloudUser(currentUser) || !currentUser) {
+      cloudGoalIdsRef.current = new Set();
+      return;
+    }
+
+    const goalsQuery = query(
+      collection(db, 'goals'),
+      where('userId', '==', currentUser.uid),
+      orderBy('updatedAt', 'desc'),
+      limit(50)
+    );
+
+    const unsubscribe = onSnapshot(
+      goalsQuery,
+      (snapshot) => {
+        const fetchedGoals: TrainingGoal[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          return {
+            id: docSnap.id,
+            title: data.title || '',
+            description: data.description || '',
+            targetDate: data.targetDate || '',
+            linkedTaskIds: Array.isArray(data.linkedTaskIds) ? data.linkedTaskIds : [],
+            category: (data.category as TrainingGoal['category']) || 'Game Sense',
+            progress: typeof data.progress === 'number' ? data.progress : 0,
+          };
+        });
+        cloudGoalIdsRef.current = new Set(fetchedGoals.map(g => g.id));
+        if (fetchedGoals.length > 0) {
+          dispatch({ type: 'SET_GOALS', goals: fetchedGoals });
+          setSelectedGoalId(prev => fetchedGoals.some(g => g.id === prev) ? prev : fetchedGoals[0].id);
+        } else {
+          dispatch({ type: 'SET_GOALS', goals: [] });
+        }
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'goals');
+        } catch (loggedErr) {
+          console.warn('Goals sync listener warning:', loggedErr);
+        }
+      }
+    );
+
+    return () => unsubscribe();
+  }, [isCloudSynced]);
+
+  const handleSeedStarterGoals = async () => {
+    const currentUser = auth.currentUser;
+    if (!isCloudSynced || !isCloudUser(currentUser) || !currentUser) {
+      dispatch({ type: 'SET_GOALS', goals: INITIAL_GOALS });
+      setSelectedGoalId(INITIAL_GOALS[0].id);
+      return;
+    }
+
+    try {
+      setIsSavingGoal(true);
+      const batch = writeBatch(db);
+      INITIAL_GOALS.forEach((g) => {
+        const goalId = `g_${g.id.replace('g_', '')}_${Date.now().toString(36)}`;
+        batch.set(doc(db, 'goals', goalId), {
+          id: goalId,
+          userId: currentUser.uid,
+          title: g.title.slice(0, 200),
+          description: g.description.slice(0, 1000),
+          targetDate: g.targetDate.slice(0, 50),
+          category: g.category,
+          progress: Math.min(100, Math.max(0, Math.round(g.progress))),
+          linkedTaskIds: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+      showToast('Starter strategic goals provisioned to Firestore.');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, 'goals');
+      } catch (loggedErr) {
+        console.error('Failed to seed starter goals:', loggedErr);
+        showToast('Unable to seed starter goals right now.');
+      }
+    } finally {
+      setIsSavingGoal(false);
+    }
   };
 
-  // Long-press toolbar modal simulation (safe-no-op)
+  const handleCreateGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedTitle = newGoalTitle.trim().slice(0, 200);
+    if (!trimmedTitle) return;
+
+    const goalId = 'g_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+    const safeDesc = newGoalDescription.trim().slice(0, 1000);
+    const safeTargetDate = (newGoalTargetDate || '2026-12-31').slice(0, 50);
+
+    const localGoal: TrainingGoal = {
+      id: goalId,
+      title: trimmedTitle,
+      description: safeDesc,
+      targetDate: safeTargetDate,
+      category: newGoalCategory,
+      progress: 0,
+      linkedTaskIds: [],
+    };
+
+    const currentUser = auth.currentUser;
+    if (isCloudSynced && isCloudUser(currentUser) && currentUser) {
+      try {
+        setIsSavingGoal(true);
+        await setDoc(doc(db, 'goals', goalId), {
+          id: goalId,
+          userId: currentUser.uid,
+          title: trimmedTitle,
+          description: safeDesc,
+          targetDate: safeTargetDate,
+          category: newGoalCategory,
+          progress: 0,
+          linkedTaskIds: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setSelectedGoalId(goalId);
+        showToast(`Goal "${trimmedTitle}" saved to Firestore.`);
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, `goals/${goalId}`);
+        } catch (loggedErr) {
+          console.error('Failed to create goal in Firestore:', loggedErr);
+          showToast('Could not save goal to cloud.');
+        }
+        setIsSavingGoal(false);
+        return;
+      } finally {
+        setIsSavingGoal(false);
+      }
+    } else {
+      dispatch({ type: 'ADD_GOAL', goal: localGoal });
+      setSelectedGoalId(goalId);
+      showToast(`Goal "${trimmedTitle}" added locally.`);
+    }
+
+    setNewGoalTitle('');
+    setNewGoalDescription('');
+    setIsNewGoalModalOpen(false);
+  };
+
+  const handleDeleteGoal = async (goal: TrainingGoal, e: React.MouseEvent) => {
+    e.stopPropagation();
+    dispatch({ type: 'DELETE_GOAL', goalId: goal.id });
+
+    const currentUser = auth.currentUser;
+    if (isCloudSynced && isCloudUser(currentUser) && currentUser && cloudGoalIdsRef.current.has(goal.id)) {
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'goals', goal.id));
+        goal.linkedTaskIds.forEach((taskId) => {
+          if (!taskId.endsWith('_default')) {
+            batch.update(doc(db, 'tasks', taskId), {
+              goalId: deleteField(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+        await batch.commit();
+        showToast(`Goal "${goal.title}" deleted.`);
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `goals/${goal.id}`);
+        } catch (loggedErr) {
+          console.error('Failed to delete goal:', loggedErr);
+        }
+      }
+    } else {
+      showToast(`Goal "${goal.title}" removed.`);
+    }
+  };
+
+  const handleBulkLink = async () => {
+    if (state.selectedTaskIds.length === 0 || !selectedGoalId) return;
+    const taskIdsToLink = [...state.selectedTaskIds];
+    const targetGoalId = selectedGoalId;
+
+    dispatch({
+      type: 'BULK_LINK_TASKS',
+      goalId: targetGoalId,
+      taskIds: taskIdsToLink
+    });
+
+    const currentUser = auth.currentUser;
+    if (isCloudSynced && isCloudUser(currentUser) && currentUser && cloudGoalIdsRef.current.has(targetGoalId)) {
+      try {
+        const batch = writeBatch(db);
+        const taskIdSet = new Set(taskIdsToLink);
+        const targetGoal = state.goals.find(g => g.id === targetGoalId);
+        if (targetGoal) {
+          const merged = Array.from(new Set([...targetGoal.linkedTaskIds, ...taskIdsToLink])).slice(0, 50);
+          batch.update(doc(db, 'goals', targetGoalId), {
+            linkedTaskIds: merged,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        state.goals.forEach((g) => {
+          if (g.id !== targetGoalId && cloudGoalIdsRef.current.has(g.id)) {
+            const hadAny = g.linkedTaskIds.some(id => taskIdSet.has(id));
+            if (hadAny) {
+              batch.update(doc(db, 'goals', g.id), {
+                linkedTaskIds: g.linkedTaskIds.filter(id => !taskIdSet.has(id)),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        });
+
+        taskIdsToLink.forEach((taskId) => {
+          if (!taskId.endsWith('_default')) {
+            batch.update(doc(db, 'tasks', taskId), {
+              goalId: targetGoalId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+
+        await batch.commit();
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.WRITE, `goals/${targetGoalId}`);
+        } catch (loggedErr) {
+          console.error('Failed to sync bulk task linking:', loggedErr);
+        }
+      }
+    }
+
+    showToast(`Successfully linked ${taskIdsToLink.length} tasks to goal.`);
+  };
+
+  const handleUnlinkTask = async (taskId: string, taskTitle: string) => {
+    dispatch({ type: 'UNLINK_TASK', taskId });
+
+    const currentUser = auth.currentUser;
+    if (isCloudSynced && isCloudUser(currentUser) && currentUser) {
+      try {
+        const batch = writeBatch(db);
+        let hasOps = false;
+
+        state.goals.forEach((g) => {
+          if (cloudGoalIdsRef.current.has(g.id) && g.linkedTaskIds.includes(taskId)) {
+            batch.update(doc(db, 'goals', g.id), {
+              linkedTaskIds: g.linkedTaskIds.filter(id => id !== taskId),
+              updatedAt: serverTimestamp(),
+            });
+            hasOps = true;
+          }
+        });
+
+        if (!taskId.endsWith('_default')) {
+          batch.update(doc(db, 'tasks', taskId), {
+            goalId: deleteField(),
+            updatedAt: serverTimestamp(),
+          });
+          hasOps = true;
+        }
+
+        if (hasOps) {
+          await batch.commit();
+        }
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `tasks/${taskId}`);
+        } catch (loggedErr) {
+          console.error('Failed to unlink task in Firestore:', loggedErr);
+        }
+      }
+    }
+
+    showToast(`Unlinked task: ${taskTitle}`);
+  };
+
+  const handleConfirmAction = async () => {
+    const { action, task } = confirmModalState;
+    if (!task) return;
+
+    if (action === 'delete') {
+      dispatch({ type: 'DELETE_TASK', taskId: task.id });
+      const currentUser = auth.currentUser;
+      if (isCloudSynced && isCloudUser(currentUser) && currentUser) {
+        try {
+          const batch = writeBatch(db);
+          let hasGoalOps = false;
+          state.goals.forEach((g) => {
+            if (cloudGoalIdsRef.current.has(g.id) && g.linkedTaskIds.includes(task.id)) {
+              batch.update(doc(db, 'goals', g.id), {
+                linkedTaskIds: g.linkedTaskIds.filter(id => id !== task.id),
+                updatedAt: serverTimestamp(),
+              });
+              hasGoalOps = true;
+            }
+          });
+          if (hasGoalOps) {
+            await batch.commit();
+          }
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.UPDATE, 'goals');
+          } catch (loggedErr) {
+            console.error('Failed to prune deleted task from goals:', loggedErr);
+          }
+        }
+      }
+      if (onDeleteTask) {
+        await onDeleteTask(task.id);
+      }
+      showToast(`Training task "${task.title}" permanently deleted.`);
+    } else if (action === 'sync') {
+      if (task.progress === 100) {
+        showToast(`Training task "${task.title}" is already synced at 100%.`);
+      } else {
+        dispatch({ type: 'FORCE_SYNC_TASK', taskId: task.id });
+        if (onUpdateTaskProgress) {
+          await onUpdateTaskProgress(task.id, 100);
+        }
+        showToast(`Training task "${task.title}" force-synced to Aetherium Cloud (100% completed).`);
+      }
+    }
+
+    setConfirmModalState({ isOpen: false, action: null, task: null });
+  };
+
+  // Long-press toolbar modal simulation
   const handleTouchStart = (item: TrainingTaskWithGoal | TrainingGoal) => {
     const timer = setTimeout(() => {
       setLongPressItem(item);
@@ -228,6 +665,14 @@ export const LockerRoomTab: React.FC = () => {
 
   return (
     <div className="space-y-8 max-w-7xl mx-auto">
+      {/* Toast Notification Banner */}
+      {toastMessage && (
+        <div className="fixed top-6 right-6 z-50 bg-slate-900 border border-cyan-500/60 text-cyan-300 px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-fade-in font-mono text-xs">
+          <Check size={16} className="text-cyan-400" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -306,10 +751,40 @@ export const LockerRoomTab: React.FC = () => {
               <Trophy className="w-4 h-4 text-cyan-400" />
               Strategic Goals ({state.goals.length})
             </h3>
-            <span className="text-xs text-slate-400 font-mono">Goal &#123;linkedTaskIds&#125;</span>
+            <button
+              type="button"
+              onClick={() => setIsNewGoalModalOpen(true)}
+              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-mono font-bold flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              New Goal
+            </button>
           </div>
 
           <div className="space-y-3">
+            {state.goals.length === 0 && (
+              <div className="p-6 rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 text-center space-y-3">
+                <p className="text-xs font-mono text-slate-400">No strategic goals configured in your Locker Room yet.</p>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsNewGoalModalOpen(true)}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-mono font-bold cursor-pointer"
+                  >
+                    Create First Goal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSeedStarterGoals}
+                    disabled={isSavingGoal}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono cursor-pointer disabled:opacity-50"
+                  >
+                    {isSavingGoal ? 'Loading...' : 'Load Starter Goals'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {state.goals.map((goal) => {
               const linkedTasks = state.tasks.filter(t => goal.linkedTaskIds.includes(t.id));
               return (
@@ -321,13 +796,23 @@ export const LockerRoomTab: React.FC = () => {
                   onTouchStart={() => handleTouchStart(goal)}
                   onTouchEnd={handleTouchEnd}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/40">
                       {goal.category}
                     </span>
-                    <span className="text-xs font-mono text-slate-400">
-                      Target: {goal.targetDate}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-mono text-slate-400">
+                        Target: {goal.targetDate}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteGoal(goal, e)}
+                        className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                        title="Delete Strategic Goal"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   <h4 className="text-base font-bold text-white tracking-tight">{goal.title}</h4>
@@ -360,7 +845,11 @@ export const LockerRoomTab: React.FC = () => {
                           >
                             <span>{t.title}</span>
                             <button
-                              onClick={() => dispatch({ type: 'UNLINK_TASK', taskId: t.id })}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUnlinkTask(t.id, t.title);
+                              }}
                               className="text-slate-500 hover:text-red-400 cursor-pointer"
                               title="Unlink"
                             >
@@ -407,18 +896,46 @@ export const LockerRoomTab: React.FC = () => {
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => {}} // handled by div onClick
-                        className="rounded border-slate-700 bg-slate-950 text-cyan-500"
+                        className="rounded border-slate-700 bg-slate-950 text-cyan-500 cursor-pointer"
                       />
                       <span className="text-sm font-bold text-white font-mono">{task.title}</span>
                     </div>
 
-                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
-                      task.priority === 'High' ? 'bg-red-950 text-red-400 border border-red-800/40' :
-                      task.priority === 'Medium' ? 'bg-yellow-950 text-yellow-400 border border-yellow-800/40' :
-                      'bg-slate-800 text-slate-300'
-                    }`}>
-                      {task.priority} Priority
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                        task.priority === 'High' ? 'bg-red-950 text-red-400 border border-red-800/40' :
+                        task.priority === 'Medium' ? 'bg-yellow-950 text-yellow-400 border border-yellow-800/40' :
+                        'bg-slate-800 text-slate-300'
+                      }`}>
+                        {task.priority} Priority
+                      </span>
+
+                      {/* Force Sync Button */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmModalState({ isOpen: true, action: 'sync', task });
+                        }}
+                        className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 transition-all cursor-pointer"
+                        title="Force Task Sync to Cloud"
+                      >
+                        <RefreshCw size={13} />
+                      </button>
+
+                      {/* Delete Task Button */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmModalState({ isOpen: true, action: 'delete', task });
+                        }}
+                        className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 transition-all cursor-pointer"
+                        title="Delete Training Task"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between text-xs font-mono text-slate-400 tabular-nums">
@@ -430,6 +947,7 @@ export const LockerRoomTab: React.FC = () => {
                     type="range"
                     min="0"
                     max="100"
+                    disabled={task.progress === 100}
                     value={task.progress}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => dispatch({
@@ -437,7 +955,20 @@ export const LockerRoomTab: React.FC = () => {
                       taskId: task.id,
                       progress: Number(e.target.value)
                     })}
-                    className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400"
+                    onMouseUp={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      if (onUpdateTaskProgress && task.progress < 100) {
+                        onUpdateTaskProgress(task.id, val);
+                      }
+                    }}
+                    onTouchEnd={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      if (onUpdateTaskProgress && task.progress < 100) {
+                        onUpdateTaskProgress(task.id, val);
+                      }
+                    }}
+                    title={task.progress === 100 ? 'Task completed (sync-locked at 100%)' : 'Adjust task progress'}
+                    className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed"
                   />
 
                   {parentGoal ? (
@@ -456,6 +987,81 @@ export const LockerRoomTab: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Confirmation Modal for Deleting or Forcing Task Sync */}
+      {confirmModalState.isOpen && confirmModalState.task && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-2xl animate-fade-in">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className={`p-2 rounded-xl ${
+                  confirmModalState.action === 'delete'
+                    ? 'bg-rose-500/10 border border-rose-500/30 text-rose-400'
+                    : 'bg-cyan-500/10 border border-cyan-500/30 text-cyan-400'
+                }`}>
+                  {confirmModalState.action === 'delete' ? <Trash2 size={20} /> : <RefreshCw size={20} />}
+                </div>
+                <div>
+                  <h3 className="text-sm font-black font-mono uppercase tracking-wider text-white">
+                    {confirmModalState.action === 'delete' ? 'Confirm Task Deletion' : 'Confirm Force Task Sync'}
+                  </h3>
+                  <p className="text-[10px] font-mono text-slate-400">
+                    {confirmModalState.action === 'delete' ? 'Destructive action guard' : 'Cloud synchronization protocol'}
+                  </p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setConfirmModalState({ isOpen: false, action: null, task: null })}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-xs text-slate-300 font-sans leading-relaxed">
+                {confirmModalState.action === 'delete' ? (
+                  <>
+                    Are you sure you want to permanently delete the training task <strong className="text-white font-mono">"{confirmModalState.task.title}"</strong>? This will remove all associated telemetry records and goal links.
+                  </>
+                ) : (
+                  <>
+                    Are you sure you want to force synchronize training task <strong className="text-white font-mono">"{confirmModalState.task.title}"</strong> to Aetherium Cloud? This will verify and set progress to 100%.
+                  </>
+                )}
+              </p>
+
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-3">
+                <AlertTriangle size={16} className={confirmModalState.action === 'delete' ? 'text-rose-400 shrink-0' : 'text-cyan-400 shrink-0'} />
+                <span className="text-[11px] font-mono text-slate-400">
+                  {confirmModalState.action === 'delete' ? 'This action cannot be undone once confirmed.' : 'Cloud relays will verify checksums upon sync.'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setConfirmModalState({ isOpen: false, action: null, task: null })}
+                className="px-4 py-2 rounded-xl text-xs font-mono text-slate-300 hover:bg-slate-800 transition-all cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmAction}
+                className={`px-4 py-2 rounded-xl text-xs font-mono font-bold uppercase tracking-wider transition-all cursor-pointer shadow-lg ${
+                  confirmModalState.action === 'delete'
+                    ? 'bg-rose-500 hover:bg-rose-400 text-slate-950 shadow-rose-500/20'
+                    : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/20'
+                }`}
+              >
+                {confirmModalState.action === 'delete' ? 'Yes, Delete Task' : 'Yes, Force Sync'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Long-Press Modal (Safe No-Op) */}
       {isLongPressModalOpen && (
@@ -492,6 +1098,92 @@ export const LockerRoomTab: React.FC = () => {
                 Dismiss
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* New Goal Creation Modal */}
+      {isNewGoalModalOpen && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-white font-mono">Create Strategic Goal</h3>
+              <button
+                type="button"
+                onClick={() => setIsNewGoalModalOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateGoal} className="space-y-4">
+              <div>
+                <label className="text-xs font-mono text-slate-400 block mb-1">Goal Title</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={newGoalTitle}
+                  onChange={(e) => setNewGoalTitle(e.target.value)}
+                  placeholder="e.g. Sub-00:08.809 Forza Apex Run"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-sm text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-mono text-slate-400 block mb-1">Category</label>
+                  <select
+                    value={newGoalCategory}
+                    onChange={(e) => setNewGoalCategory(e.target.value as TrainingGoal['category'])}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-xs font-mono text-white"
+                  >
+                    <option value="Game Sense">Game Sense</option>
+                    <option value="Mechanics">Mechanics</option>
+                    <option value="Hardware/Rig">Hardware/Rig</option>
+                    <option value="Teamwork">Teamwork</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-mono text-slate-400 block mb-1">Target Date</label>
+                  <input
+                    type="date"
+                    value={newGoalTargetDate}
+                    onChange={(e) => setNewGoalTargetDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-xs font-mono text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-mono text-slate-400 block mb-1">Success Criteria</label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={newGoalDescription}
+                  onChange={(e) => setNewGoalDescription(e.target.value)}
+                  placeholder="Define measurable telemetry targets..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-sm text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsNewGoalModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-mono text-slate-300 hover:bg-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingGoal}
+                  className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-xs font-mono font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingGoal ? 'Saving...' : 'Save Goal'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

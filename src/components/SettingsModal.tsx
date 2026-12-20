@@ -5,13 +5,16 @@ import {
   Key, Trash2, HardDrive, Lock, CreditCard, Users, ExternalLink, Crown
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { 
   db, 
   auth,
   configureAuthPersistence, 
   clearRememberedCredentials, 
-  getRememberedEmail
+  getRememberedEmail,
+  isCloudUser,
+  handleFirestoreError,
+  OperationType
 } from '../lib/firebase';
 import { User as FirebaseUser, sendPasswordResetEmail } from 'firebase/auth';
 import { AppSettings, DEFAULT_SETTINGS, AppUser } from '../types';
@@ -24,6 +27,8 @@ interface SettingsModalProps {
   onUpdateSettings: (newSettings: AppSettings) => void;
   onOpenSenseiPass?: () => void;
   onRequireAuth?: () => void;
+  initialTab?: 'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing';
+  onTestNotification?: (category: 'system' | 'task' | 'anomaly') => void;
 }
 
 // Web Audio API chime synthesizer for testing sound volume
@@ -67,8 +72,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSettings,
   onOpenSenseiPass,
   onRequireAuth,
+  initialTab = 'appearance',
+  onTestNotification,
 }) => {
-  const [activeTab, setActiveTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing'>('appearance');
+  const [activeTab, setActiveTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing'>(initialTab);
+  const [wasOpen, setWasOpen] = useState(isOpen);
+  if (isOpen !== wasOpen) {
+    setWasOpen(isOpen);
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
   const [prevSettings, setPrevSettings] = useState<AppSettings>(settings);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -168,24 +182,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleSaveToCloud = async () => {
-    if (!user) {
-      showToast("Settings saved locally (Sign in for cloud sync)");
+    if (!isCloudUser(user)) {
+      showToast("Settings saved locally (Sign in with verified account for cloud sync)");
       return;
     }
 
     setIsSaving(true);
+    const userSettingsRef = doc(db, 'users', user!.uid);
     try {
-      const userSettingsRef = doc(db, 'users', user.uid);
-      await setDoc(userSettingsRef, {
-        uid: user.uid,
-        email: user.email || 'user@aetherium.io',
-        preferences: localSettings,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
+      try {
+        await updateDoc(userSettingsRef, {
+          preferences: localSettings,
+          updatedAt: serverTimestamp()
+        });
+      } catch (updateErr: unknown) {
+        const errCode = (updateErr as { code?: string })?.code;
+        if (errCode === 'not-found') {
+          await setDoc(userSettingsRef, {
+            uid: user!.uid,
+            email: user!.email || 'user@aetherium.io',
+            displayName: (user!.displayName || 'Pilot').slice(0, 100),
+            preferences: localSettings,
+            tier: 'recruit',
+            subscriptionStatus: 'free',
+            neuralCredits: 5,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
+        } else {
+          throw updateErr;
+        }
+      }
       showToast("Preferences synced to Aetherium Cloud!");
     } catch (error) {
-      console.warn("Cloud save error (falling back to local storage):", error);
-      showToast("Saved locally (Cloud offline)");
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${user!.uid}`);
+      } catch (structuredErr) {
+        console.warn("Cloud save error (falling back to local storage):", structuredErr);
+        showToast("Saved locally (Cloud sync unavailable)");
+      }
     } finally {
       setIsSaving(false);
     }
@@ -657,6 +692,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ))}
                   </div>
                 </div>
+
+                {/* Test Alert Delivery */}
+                {onTestNotification && (
+                  <div className="p-4 bg-slate-900/40 border border-slate-800 rounded-2xl space-y-3">
+                    <div>
+                      <h4 className="text-xs font-mono font-bold text-slate-200 uppercase">
+                        Test Alert Delivery
+                      </h4>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        Triggers a sample alert through your current category toggles, digest mode, and sound settings.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          { id: 'system', label: 'Send System Test' },
+                          { id: 'task', label: 'Send Task Test' },
+                          { id: 'anomaly', label: 'Send Anomaly Test' },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onTestNotification(item.id)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-700 hover:border-cyan-500/50 bg-slate-950/70 text-[11px] font-mono text-slate-300 hover:text-white cursor-pointer transition-colors"
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
