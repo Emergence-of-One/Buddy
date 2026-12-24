@@ -25,7 +25,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import { User } from 'firebase/auth';
 import { 
   AppUser, 
-  UserSubscriptionTier, 
   TrainingTask, 
   AutomatedDriveExportConfig, 
   DriveExportLogItem,
@@ -51,8 +50,6 @@ interface GoogleDriveTabProps {
   user: User | AppUser | null;
   tasks?: TrainingTask[];
   clinicMarkers?: Array<{ id: string; type: string; timestamp: string; description: string }>;
-  userTier?: UserSubscriptionTier;
-  onOpenSenseiPass?: () => void;
   onOpenAutomatedExportModal?: () => void;
   automatedExportConfig?: AutomatedDriveExportConfig;
   exportPresets?: DriveExportPreset[];
@@ -60,6 +57,7 @@ interface GoogleDriveTabProps {
   onQuickBackupPreset?: (preset: DriveExportPreset, tokenOverride?: string | null) => Promise<{ success: boolean; fileName?: string; webViewLink?: string; error?: string }>;
   exportHistory?: DriveExportLogItem[];
   onTriggerExportNow?: () => void;
+  onExportSessionJson?: () => void;
 }
 
 const DEFAULT_LOCAL_FILES: DriveFileItem[] = [
@@ -85,15 +83,14 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
   user,
   tasks = [],
   clinicMarkers = [],
-  userTier = 'recruit',
-  onOpenSenseiPass,
   onOpenAutomatedExportModal,
   automatedExportConfig,
   exportPresets = [],
   onApplyExportPreset,
   onQuickBackupPreset,
   exportHistory = [],
-  onTriggerExportNow
+  onTriggerExportNow,
+  onExportSessionJson
 }) => {
   const [accessToken, setAccessToken] = useState<string | null>(getCachedDriveToken());
   const [files, setFiles] = useState<DriveFileItem[]>([]);
@@ -429,6 +426,17 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
 
         {/* Action Header Controls - Unified without blocking gates */}
         <div className="flex flex-wrap items-center gap-3 relative z-10">
+          {onExportSessionJson && (
+            <button
+              type="button"
+              onClick={onExportSessionJson}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700 hover:border-cyan-500/50 text-slate-200 hover:text-cyan-400 text-xs font-mono uppercase font-bold tracking-wider transition-all cursor-pointer whitespace-nowrap shrink-0"
+              title="Download current session telemetry and metrics as JSON"
+            >
+              <Download size={16} /> Export JSON
+            </button>
+          )}
+
           <button
             onClick={handleQuickBackupTelemetry}
             disabled={isUploading}
@@ -517,23 +525,9 @@ export const GoogleDriveTab: React.FC<GoogleDriveTabProps> = ({
                 <span className="text-xs font-mono font-bold text-white uppercase tracking-wider">
                   Automated Training Progress CSV Sync
                 </span>
-                {userTier === 'recruit' && onOpenSenseiPass ? (
-                  <button
-                    type="button"
-                    onClick={onOpenSenseiPass}
-                    className="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase border bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/30 cursor-pointer transition-colors"
-                  >
-                    Pro / Syndicate Scheduler
-                  </button>
-                ) : (
-                  <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase border ${
-                    userTier === 'recruit' 
-                      ? 'bg-amber-500/10 text-amber-400 border-amber-500/30' 
-                      : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
-                  }`}>
-                    {userTier === 'recruit' ? 'Pro / Syndicate Pass Required' : `${userTier.toUpperCase()} PASS`}
-                  </span>
-                )}
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase border bg-cyan-500/10 text-cyan-400 border-cyan-500/30">
+                  Auto Scheduler
+                </span>
                 {automatedExportConfig?.enabled ? (
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-bold uppercase flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />

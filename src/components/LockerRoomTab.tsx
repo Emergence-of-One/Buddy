@@ -1,8 +1,13 @@
-import React, { useReducer, useState, useEffect, useRef } from 'react';
+import React, { useReducer, useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Shield, Zap, Trophy, Link, Plus,
-  Layers, X, Trash2, RefreshCw, AlertTriangle, Check
+  Layers, X, Trash2, RefreshCw, AlertTriangle, Check,
+  Activity, Play, Pause, Clock
 } from 'lucide-react';
+import {
+  LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid,
+  Tooltip, ResponsiveContainer, Legend
+} from 'recharts';
 import {
   collection,
   query,
@@ -12,11 +17,13 @@ import {
   onSnapshot,
   doc,
   setDoc,
+  updateDoc,
   writeBatch,
   deleteField,
   serverTimestamp
 } from 'firebase/firestore';
 import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
+import { calculateSyncEfficiency, formatMinutesReadable } from '../lib/taskExportUtils';
 import { TrainingGoal, TrainingTask, TrainingTaskWithGoal, TaskGoalLinkState, TaskGoalAction } from '../types';
 
 interface TeamUpSynergy {
@@ -102,13 +109,18 @@ const INITIAL_TASKS: TrainingTaskWithGoal[] = [
   }
 ];
 
+function createGoalId(): string {
+  return 'g_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+}
+
 type ExtendedTaskGoalAction =
   | TaskGoalAction
   | { type: 'DELETE_TASK'; taskId: string }
   | { type: 'FORCE_SYNC_TASK'; taskId: string }
   | { type: 'SET_GOALS'; goals: TrainingGoal[] }
   | { type: 'DELETE_GOAL'; goalId: string }
-  | { type: 'SYNC_EXTERNAL_TASKS'; tasks: TrainingTaskWithGoal[] };
+  | { type: 'SYNC_EXTERNAL_TASKS'; tasks: TrainingTaskWithGoal[] }
+  | { type: 'UPDATE_TASK_TIME'; taskId: string; timeSpent: number };
 
 function taskGoalReducer(state: TaskGoalLinkState, action: ExtendedTaskGoalAction): TaskGoalLinkState {
   switch (action.type) {
@@ -229,6 +241,13 @@ function taskGoalReducer(state: TaskGoalLinkState, action: ExtendedTaskGoalActio
       };
     }
 
+    case 'UPDATE_TASK_TIME': {
+      return {
+        ...state,
+        tasks: state.tasks.map(t => t.id === action.taskId ? { ...t, timeSpent: action.timeSpent } : t)
+      };
+    }
+
     case 'ADD_TASK': {
       return {
         ...state,
@@ -253,6 +272,7 @@ interface LockerRoomTabProps {
   isCloudSynced?: boolean;
   onCreateTask?: (task: Omit<TrainingTask, 'id'>) => Promise<void>;
   onUpdateTaskProgress?: (taskId: string, progress: number) => Promise<void>;
+  onUpdateTaskTime?: (taskId: string, timeSpentMinutes: number) => Promise<void>;
   onDeleteTask?: (taskId: string) => Promise<void>;
 }
 
@@ -260,6 +280,7 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
   externalTasks,
   isCloudSynced = false,
   onUpdateTaskProgress,
+  onUpdateTaskTime,
   onDeleteTask,
 }) => {
   const [state, dispatch] = useReducer(taskGoalReducer, {
@@ -296,6 +317,101 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
   });
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [analyticsView, setAnalyticsView] = useState<'productivity' | 'by_game'>('productivity');
+  const [activeTimerTaskId, setActiveTimerTaskId] = useState<string | null>(null);
+  const [extraSecondsByTask, setExtraSecondsByTask] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!activeTimerTaskId) return;
+    const interval = setInterval(() => {
+      setExtraSecondsByTask((prev) => ({
+        ...prev,
+        [activeTimerTaskId]: (prev[activeTimerTaskId] || 0) + 1,
+      }));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [activeTimerTaskId]);
+
+  const flushTaskTimer = async (taskId: string) => {
+    const extraSec = extraSecondsByTask[taskId] || 0;
+    const wholeMinutes = Math.floor(extraSec / 60);
+    if (wholeMinutes <= 0) {
+      if (extraSec > 0) {
+        showToast(`Kept +${extraSec}s buffered locally (logs once a full minute completes).`);
+      }
+      return;
+    }
+
+    const targetTask = state.tasks.find((t) => t.id === taskId);
+    if (!targetTask) return;
+
+    const nextTimeSpent = Math.min(10000000, Math.round((targetTask.timeSpent || 0) + wholeMinutes));
+    const remainderSec = extraSec % 60;
+
+    dispatch({ type: 'UPDATE_TASK_TIME', taskId, timeSpent: nextTimeSpent });
+    setExtraSecondsByTask((prev) => ({ ...prev, [taskId]: remainderSec }));
+
+    if (onUpdateTaskTime) {
+      await onUpdateTaskTime(taskId, nextTimeSpent);
+    } else if (isCloudSynced && isCloudUser(auth.currentUser) && targetTask.progress !== 100) {
+      try {
+        await updateDoc(doc(db, 'tasks', taskId), {
+          timeSpent: nextTimeSpent,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `tasks/${taskId}`);
+        } catch (loggedErr) {
+          console.error('Failed to persist task timer:', loggedErr);
+        }
+      }
+    }
+
+    showToast(
+      targetTask.progress === 100
+        ? `Saved +${wholeMinutes}m locally (completed task is sync-locked in cloud).`
+        : `Saved +${wholeMinutes}m to "${targetTask.title}".`
+    );
+  };
+
+  const productivityData = useMemo(
+    () =>
+      state.tasks.map((t, idx) => {
+        const extraMins = (extraSecondsByTask[t.id] || 0) / 60;
+        const totalMins = Math.round(((t.timeSpent || 0) + extraMins) * 10) / 10;
+        const efficiency = calculateSyncEfficiency(t.progress, totalMins, t.priority).percent;
+        const shortName = t.title.length > 14 ? `${t.title.slice(0, 12)}…` : t.title;
+        return {
+          label: `T${idx + 1}: ${shortName}`,
+          title: t.title,
+          game: t.game,
+          progress: t.progress,
+          timeSpentMin: totalMins,
+          efficiency,
+        };
+      }),
+    [state.tasks, extraSecondsByTask]
+  );
+
+  const gameBreakdownData = useMemo(() => {
+    const map = new Map<string, { game: string; totalMins: number; progressSum: number; count: number }>();
+    state.tasks.forEach((t) => {
+      const extraMins = (extraSecondsByTask[t.id] || 0) / 60;
+      const totalMins = (t.timeSpent || 0) + extraMins;
+      const entry = map.get(t.game) || { game: t.game, totalMins: 0, progressSum: 0, count: 0 };
+      entry.totalMins += totalMins;
+      entry.progressSum += t.progress;
+      entry.count += 1;
+      map.set(t.game, entry);
+    });
+    return Array.from(map.values()).map((entry) => ({
+      game: entry.game.length > 18 ? `${entry.game.slice(0, 16)}…` : entry.game,
+      fullGame: entry.game,
+      totalMins: Math.round(entry.totalMins * 10) / 10,
+      avgProgress: Math.round(entry.progressSum / Math.max(1, entry.count)),
+    }));
+  }, [state.tasks, extraSecondsByTask]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -411,7 +527,7 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
     const trimmedTitle = newGoalTitle.trim().slice(0, 200);
     if (!trimmedTitle) return;
 
-    const goalId = 'g_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+    const goalId = createGoalId();
     const safeDesc = newGoalDescription.trim().slice(0, 1000);
     const safeTargetDate = (newGoalTargetDate || '2026-12-31').slice(0, 50);
 
@@ -742,6 +858,172 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
         </div>
       </div>
 
+      {/* Task Productivity & Game Breakdown Analytics */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-950/80 overflow-hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 border-b border-slate-800/60 bg-slate-900/40">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Activity className="w-4 h-4 text-cyan-400 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-white truncate">Task Productivity Analytics</h3>
+              <p className="text-[11px] font-mono text-slate-400">
+                Compare completion %, time invested (minutes), and efficiency across tasks or games
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-900/80 rounded-lg border border-slate-800 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAnalyticsView('productivity')}
+              className={`px-3 py-1 text-[11px] font-mono rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                analyticsView === 'productivity'
+                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              By Task
+            </button>
+            <button
+              type="button"
+              onClick={() => setAnalyticsView('by_game')}
+              className={`px-3 py-1 text-[11px] font-mono rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                analyticsView === 'by_game'
+                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              By Game
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5">
+          {state.tasks.length === 0 ? (
+            <div className="h-60 flex flex-col items-center justify-center text-xs font-mono text-slate-500">
+              Add a training task to visualize productivity and time invested.
+            </div>
+          ) : (
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                {analyticsView === 'productivity' ? (
+                  <LineChart data={productivityData} margin={{ top: 8, right: 16, left: -10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.16)" vertical={false} />
+                    <XAxis
+                      dataKey="label"
+                      stroke="#64748b"
+                      tick={{ fill: '#64748b', fontSize: 10, fontFamily: 'var(--font-mono)' }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis
+                      stroke="#64748b"
+                      tick={{ fill: '#64748b', fontSize: 10, fontFamily: 'var(--font-mono)' }}
+                      tickLine={false}
+                      axisLine={false}
+                      width={40}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: 'var(--bg-surface)',
+                        border: '1px solid var(--border-strong)',
+                        borderRadius: '10px',
+                        fontSize: '11px',
+                        fontFamily: 'var(--font-mono)',
+                        color: 'var(--text-primary)',
+                      }}
+                      formatter={(value, name) => {
+                        const num = Number(value ?? 0);
+                        if (name === 'progress') return [`${num}%`, 'Completion'];
+                        if (name === 'timeSpentMin') return [`${num} min`, 'Time Invested'];
+                        if (name === 'efficiency') return [`${num}%`, 'Efficiency Score'];
+                        return [String(value ?? ''), String(name ?? '')];
+                      }}
+                    />
+                    <Legend
+                      wrapperStyle={{ fontSize: '11px', fontFamily: 'var(--font-mono)', paddingTop: '6px' }}
+                      formatter={(value) => {
+                        if (value === 'progress') return 'Completion (%)';
+                        if (value === 'timeSpentMin') return 'Time Invested (min)';
+                        if (value === 'efficiency') return 'Efficiency (%)';
+                        return value;
+                      }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="progress"
+                      stroke="#06b6d4"
+                      strokeWidth={2.5}
+                      dot={{ r: 3.5, fill: '#06b6d4' }}
+                      activeDot={{ r: 5 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="timeSpentMin"
+                      stroke="#8b5cf6"
+                      strokeWidth={2.5}
+                      dot={{ r: 3.5, fill: '#8b5cf6' }}
+                      activeDot={{ r: 5 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="efficiency"
+                      stroke="#10b981"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      dot={{ r: 3, fill: '#10b981' }}
+                    />
+                  </LineChart>
+                ) : (
+                  <BarChart data={gameBreakdownData} margin={{ top: 8, right: 16, left: -10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.16)" vertical={false} />
+                    <XAxis
+                      dataKey="game"
+                      stroke="#64748b"
+                      tick={{ fill: '#64748b', fontSize: 10, fontFamily: 'var(--font-mono)' }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis
+                      stroke="#64748b"
+                      tick={{ fill: '#64748b', fontSize: 10, fontFamily: 'var(--font-mono)' }}
+                      tickLine={false}
+                      axisLine={false}
+                      width={40}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: 'var(--bg-surface)',
+                        border: '1px solid var(--border-strong)',
+                        borderRadius: '10px',
+                        fontSize: '11px',
+                        fontFamily: 'var(--font-mono)',
+                        color: 'var(--text-primary)',
+                      }}
+                      formatter={(value, name) => {
+                        const num = Number(value ?? 0);
+                        if (name === 'totalMins') return [`${num} min`, 'Time Invested'];
+                        if (name === 'avgProgress') return [`${num}%`, 'Avg Progress'];
+                        return [String(value ?? ''), String(name ?? '')];
+                      }}
+                    />
+                    <Legend
+                      wrapperStyle={{ fontSize: '11px', fontFamily: 'var(--font-mono)', paddingTop: '6px' }}
+                      formatter={(value) => {
+                        if (value === 'totalMins') return 'Time Invested (min)';
+                        if (value === 'avgProgress') return 'Avg Progress (%)';
+                        return value;
+                      }}
+                    />
+                    <Bar dataKey="totalMins" fill="#8b5cf6" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="avgProgress" fill="#06b6d4" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                )}
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Bidirectional Linking Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Goals Column */}
@@ -938,9 +1220,41 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-xs font-mono text-slate-400 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400 tabular-nums">
                     <span>{task.game}</span>
-                    <span>Progress: {task.progress}%</span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (activeTimerTaskId === task.id) {
+                            setActiveTimerTaskId(null);
+                            void flushTaskTimer(task.id);
+                          } else {
+                            if (activeTimerTaskId) {
+                              void flushTaskTimer(activeTimerTaskId);
+                            }
+                            setActiveTimerTaskId(task.id);
+                          }
+                        }}
+                        aria-label={activeTimerTaskId === task.id ? `Pause timer for ${task.title}` : `Start timer for ${task.title}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                          activeTimerTaskId === task.id
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-400'
+                        }`}
+                      >
+                        {activeTimerTaskId === task.id ? <Pause size={11} /> : <Play size={11} />}
+                        <Clock size={11} aria-hidden="true" />
+                        <span>
+                          {formatMinutesReadable((task.timeSpent || 0) + Math.floor((extraSecondsByTask[task.id] || 0) / 60))}
+                          {(extraSecondsByTask[task.id] || 0) % 60 > 0
+                            ? ` +${(extraSecondsByTask[task.id] || 0) % 60}s`
+                            : ''}
+                        </span>
+                      </button>
+                      <span>Progress: {task.progress}%</span>
+                    </div>
                   </div>
 
                   <input

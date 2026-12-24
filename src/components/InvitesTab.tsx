@@ -4,6 +4,8 @@ import {
   Copy, Check
 } from 'lucide-react';
 import { PilotDossier, SkillIssueInvite, UserSubscriptionTier } from '../types';
+import { collection, doc, query, where, orderBy, limit, onSnapshot, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
 
 export const InvitesTab: React.FC = () => {
   const [dossiers, setDossiers] = useState<PilotDossier[]>([]);
@@ -21,6 +23,87 @@ export const InvitesTab: React.FC = () => {
   const [newRecipient, setNewRecipient] = useState("");
 
   useEffect(() => {
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser) {
+      const invQ = query(
+        collection(db, 'skillInvites'),
+        where('userId', '==', currentUser.uid),
+        orderBy('updatedAt', 'desc'),
+        limit(50)
+      );
+      const dosQ = query(
+        collection(db, 'pilotDossiers'),
+        where('userId', '==', currentUser.uid),
+        orderBy('updatedAt', 'desc'),
+        limit(50)
+      );
+
+      const unsubInv = onSnapshot(
+        invQ,
+        (snap) => {
+          const rows: SkillIssueInvite[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              inviteCode: data.inviteCode || '',
+              issuedBy: data.issuedBy || 'Pilot',
+              intendedRecipient: data.intendedRecipient,
+              assignedSeat: data.assignedSeat || 'Squad Seat',
+              skillTierGranted: data.skillTierGranted || 'pro',
+              claimed: Boolean(data.claimed),
+              claimedByCallsign: data.claimedByCallsign,
+              claimedAt: data.claimedAt,
+              expiresInDays: typeof data.expiresInDays === 'number' ? data.expiresInDays : 14,
+              claimUrl: `/invites?code=${encodeURIComponent(data.inviteCode || '')}`,
+            };
+          });
+          setInvites(rows);
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'skillInvites');
+          } catch (loggedErr) {
+            console.warn('Invites listener warning:', loggedErr);
+          }
+        }
+      );
+
+      const unsubDos = onSnapshot(
+        dosQ,
+        (snap) => {
+          const rows: PilotDossier[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              callsign: data.callsign || 'Pilot',
+              realHandle: data.realHandle || '',
+              rank: data.rank || 'Contender',
+              primaryDiscipline: data.primaryDiscipline || 'Marvel Rivals',
+              syncLatencyMs: typeof data.syncLatencyMs === 'number' ? data.syncLatencyMs : 12,
+              neuralAccuracy: typeof data.neuralAccuracy === 'number' ? data.neuralAccuracy : 85,
+              squadRole: data.squadRole || 'Initiator',
+              clearanceLevel: data.clearanceLevel || 'Recruit',
+              claimedAt: data.claimedAt || '',
+              status: data.status || 'Standby',
+            };
+          });
+          setDossiers(rows);
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'pilotDossiers');
+          } catch (loggedErr) {
+            console.warn('Dossiers listener warning:', loggedErr);
+          }
+        }
+      );
+
+      return () => {
+        unsubInv();
+        unsubDos();
+      };
+    }
+
     fetch('/api/pilot-dossiers')
       .then(res => res.json())
       .then(data => setDossiers(data))
@@ -37,14 +120,75 @@ export const InvitesTab: React.FC = () => {
     setClaimMessage(null);
     setClaimError(null);
 
-    if (!claimCodeInput.trim()) return;
+    const code = claimCodeInput.trim().toUpperCase();
+    if (!code) return;
+
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser) {
+      const target = invites.find(inv => inv.inviteCode.toUpperCase() === code);
+      if (!target) {
+        setClaimError(`No Skill Issue pass found matching ${code}.`);
+        return;
+      }
+      if (target.claimed) {
+        setClaimError(`Pass ${code} has already been claimed.`);
+        return;
+      }
+      const callsign = (callsignInput.trim() || target.intendedRecipient || 'New_Pilot').slice(0, 100);
+      const claimedDate = new Date().toISOString().split('T')[0];
+      const clearance: PilotDossier['clearanceLevel'] =
+        target.skillTierGranted === 'syndicate'
+          ? 'Syndicate Pilot'
+          : target.skillTierGranted === 'pro'
+            ? 'Pro Athlete'
+            : 'Recruit';
+
+      try {
+        await updateDoc(doc(db, 'skillInvites', target.id), {
+          claimed: true,
+          claimedByCallsign: callsign,
+          claimedAt: claimedDate,
+          updatedAt: serverTimestamp(),
+        });
+
+        const dossierId = 'pd_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+        await setDoc(doc(db, 'pilotDossiers', dossierId), {
+          id: dossierId,
+          userId: currentUser.uid,
+          callsign,
+          realHandle: `@${callsign.toLowerCase().replace(/[^a-z0-9_]/g, '')}`.slice(0, 100),
+          rank: 'Active Seat',
+          primaryDiscipline: 'Marvel Rivals',
+          syncLatencyMs: 8,
+          neuralAccuracy: 88,
+          squadRole: 'Initiator',
+          clearanceLevel: clearance,
+          claimedAt: claimedDate,
+          status: 'Active Mission',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        setClaimMessage(`Pass ${code} claimed and saved to Firestore! Assigned to ${target.assignedSeat}.`);
+        setClaimCodeInput("");
+        setCallsignInput("");
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.WRITE, `skillInvites/${target.id}`);
+        } catch (loggedErr) {
+          console.error('Failed to claim invite in Firestore:', loggedErr);
+        }
+        setClaimError('Unable to claim pass in Firestore. Please try again.');
+      }
+      return;
+    }
 
     try {
       const res = await fetch('/api/invites/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          code: claimCodeInput.trim(),
+          code,
           callsign: callsignInput.trim() || undefined
         })
       });
@@ -53,7 +197,6 @@ export const InvitesTab: React.FC = () => {
         setClaimError(data.error || "Claim verification failed");
       } else {
         setClaimMessage(data.message);
-        // Refresh invites and dossiers
         const invRes = await fetch('/api/invites');
         setInvites(await invRes.json());
         const dosRes = await fetch('/api/pilot-dossiers');
@@ -68,14 +211,47 @@ export const InvitesTab: React.FC = () => {
 
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
+    const safeSeat = (newSeat.trim() || 'Squad Seat').slice(0, 120);
+    const safeRecipient = newRecipient.trim().slice(0, 120);
+
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser) {
+      const inviteId = 'inv_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+      const inviteCode = `SKILL-ISSUE-${Math.floor(100 + Math.random() * 900)}`;
+      try {
+        await setDoc(doc(db, 'skillInvites', inviteId), {
+          id: inviteId,
+          userId: currentUser.uid,
+          inviteCode,
+          issuedBy: (currentUser.displayName || 'Captain').slice(0, 100),
+          ...(safeRecipient ? { intendedRecipient: safeRecipient } : {}),
+          assignedSeat: safeSeat,
+          skillTierGranted: newTier,
+          claimed: false,
+          expiresInDays: 14,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setIsCreating(false);
+        setNewRecipient("");
+        return;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, `skillInvites/${inviteId}`);
+        } catch (loggedErr) {
+          console.error('Failed to create invite in Firestore:', loggedErr);
+        }
+      }
+    }
+
     try {
       const res = await fetch('/api/invites/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          seat: newSeat,
+          seat: safeSeat,
           tier: newTier,
-          recipient: newRecipient
+          recipient: safeRecipient
         })
       });
       const created = await res.json();

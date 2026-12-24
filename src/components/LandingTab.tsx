@@ -53,7 +53,7 @@ export const LandingTab: React.FC<LandingTabProps> = ({ onNavigate }) => {
           <div className="space-y-3">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-cyan-500/30 bg-cyan-950/40 text-cyan-400 text-xs font-mono tracking-wider">
               <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-              BUDDY SENSEI • LOVABLE IMPORT LITE READY
+              BUDDY SENSEI • SKILL ISSUE CONCEPT
             </div>
             <h1 className="text-3xl md:text-5xl font-extrabold text-white tracking-tight">
               Aetherium Protocol & <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-emerald-400">Gaming Coach Hub</span>
@@ -97,8 +97,8 @@ export const LandingTab: React.FC<LandingTabProps> = ({ onNavigate }) => {
             <Server className="w-4 h-4 text-purple-400 shrink-0" />
             <div>
               <div className="text-slate-500 text-[10px] uppercase">Cloud Layer</div>
-              <div className="text-slate-200 font-semibold">{stackStatus?.cloudProvider || "Lovable Cloud / PG"}</div>
-              <div className="text-purple-400 text-[10px]">Auth + RLS Active</div>
+              <div className="text-slate-200 font-semibold">{stackStatus?.cloudProvider || "Firebase (Firestore + Auth)"}</div>
+              <div className="text-purple-400 text-[10px]">Auth + Security Rules Active</div>
             </div>
           </div>
 

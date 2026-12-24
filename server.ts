@@ -1,9 +1,17 @@
 import express from "express";
 import path from "path";
-import crypto from "crypto";
 import cors from "cors";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
+}
 
 async function startServer() {
   const app = express();
@@ -137,269 +145,142 @@ async function startServer() {
     });
   });
 
-  // --- Monetization & Subscription API ---
-  app.get("/api/monetization/plans", (req, res) => {
-    console.log("GET /api/monetization/plans");
-    res.json({
-      tiers: [
-        {
-          id: "recruit",
-          name: "Recruit",
-          priceMonthly: 0,
-          priceYearly: 0,
-          badge: "Free Tier",
-          popular: false,
-          features: [
-            "3 Active Anomaly Diagnostic Monitors",
-            "5 Neural AI VOD Clip Credits",
-            "Manual Google Drive Replay Sync",
-            "Basic Rig Bottleneck Calculator",
-            "Community Locker Room Regimens"
-          ]
-        },
-        {
-          id: "pro",
-          name: "Sensei Pro",
-          priceMonthly: 9.99,
-          priceYearly: 89.99,
-          badge: "Most Popular",
-          popular: true,
-          features: [
-            "Unlimited Real-time Telemetry & Anomaly Tracking",
-            "100 Monthly AI Neural VOD Clip Credits",
-            "Automated Google Drive Cloud Replay Syncing",
-            "AI Cooldown & Precision Input Analyzer",
-            "Automated Anomaly Remediation Terminal",
-            "Rig Optimizer & Live Hardware Price Alerts"
-          ]
-        },
-        {
-          id: "syndicate",
-          name: "Esports Syndicate",
-          priceMonthly: 29.99,
-          priceYearly: 269.99,
-          badge: "Teams & Guilds",
-          popular: false,
-          features: [
-            "Everything in Sensei Pro",
-            "Unlimited Neural AI VOD Processing",
-            "Multi-Seat Scrim VOD Collaborative Markings",
-            "Shared Team Meta Registry & Playbook Export",
-            "Dedicated Low-Latency WebSocket Relay Node",
-            "Direct 1-on-1 Pro Coach Office Hours Access"
-          ]
+  // Live AI VOD Breakdown Engine (Gemini Interactions API)
+  app.post("/api/ai/vod-breakdown", async (req, res) => {
+    const {
+      videoName = "Match_VOD.mp4",
+      game = "Marvel Rivals",
+      durationSeconds = 180,
+      clipNotes = "",
+      existingMarkers = []
+    } = req.body || {};
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: "GEMINI_API_KEY is not configured on the server. Add your key in Settings > Secrets to run live AI VOD analysis."
+      });
+    }
+
+    const safeMarkersSummary = Array.isArray(existingMarkers)
+      ? existingMarkers
+          .slice(0, 12)
+          .map((m: { timestamp?: string; type?: string; description?: string }) =>
+            `[${m?.timestamp || "00:00"}] ${m?.type || "Event"}: ${String(m?.description || "").slice(0, 160)}`
+          )
+          .join("\n")
+      : "";
+
+    const prompt = [
+      `Analyze this competitive gaming VOD session and produce 4 concise, tactical coaching markers plus numeric scores (0-100).`,
+      `Game: ${String(game).slice(0, 100)}`,
+      `VOD File: ${String(videoName).slice(0, 160)}`,
+      `Duration (seconds): ${Math.min(7200, Math.max(10, Number(durationSeconds) || 180))}`,
+      clipNotes ? `Player Notes / Context: ${String(clipNotes).slice(0, 1000)}` : "Player Notes: None provided.",
+      safeMarkersSummary ? `Existing Indexed Markers:\n${safeMarkersSummary}` : "Existing Indexed Markers: None yet."
+    ].join("\n");
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        input: prompt,
+        system_instruction:
+          "You are Buddy Sensei, a sharp competitive gaming coach. Return practical, game-specific timestamped VOD markers (timestamps formatted as MM:SS strictly within the VOD duration) with categories strictly from: cooldown, crosshair, positioning, audio_sync. Be honest and concise; do not invent match facts beyond the provided context.",
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              markers: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    type: { type: "string" },
+                    category: {
+                      type: "string",
+                      enum: ["cooldown", "crosshair", "positioning", "audio_sync"]
+                    },
+                    timestamp: { type: "string" },
+                    confidence: { type: "number" },
+                    description: { type: "string" }
+                  },
+                  required: ["type", "category", "timestamp", "confidence", "description"]
+                }
+              },
+              summary: {
+                type: "object",
+                properties: {
+                  overallScore: { type: "integer" },
+                  positioningScore: { type: "integer" },
+                  cooldownDiscipline: { type: "integer" },
+                  aimStability: { type: "integer" },
+                  recommendation: { type: "string" }
+                },
+                required: [
+                  "overallScore",
+                  "positioningScore",
+                  "cooldownDiscipline",
+                  "aimStability",
+                  "recommendation"
+                ]
+              }
+            },
+            required: ["markers", "summary"]
+          }
         }
-      ],
-      creditPacks: [
-        { id: "pack-10", name: "10 Neural Credits", credits: 10, price: 4.99, perCredit: "$0.50/ea" },
-        { id: "pack-25", name: "25 Neural Credits", credits: 25, price: 9.99, perCredit: "$0.40/ea", bestValue: true },
-        { id: "pack-60", name: "60 Neural Credits", credits: 60, price: 19.99, perCredit: "$0.33/ea" }
-      ]
-    });
-  });
+      });
 
-  // Checkout Session Generation
-  app.post("/api/monetization/checkout-session", (req, res) => {
-    const { planId, billingCycle = "monthly", userId, email } = req.body;
-    console.log(`POST /api/monetization/checkout-session for plan=${planId}, cycle=${billingCycle}, user=${userId}, email=${email}`);
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        return res.status(502).json({ error: "Gemini returned an empty VOD breakdown response." });
+      }
 
-    if (!planId || !["recruit", "pro", "syndicate"].includes(planId)) {
-      return res.status(400).json({ error: "Invalid plan identifier" });
-    }
-
-    const sessionId = "cs_" + Math.random().toString(36).substring(2, 15);
-    const amount = planId === "recruit" 
-      ? 0 
-      : planId === "pro" 
-        ? (billingCycle === "annual" ? 89.99 : 9.99)
-        : (billingCycle === "annual" ? 269.99 : 29.99);
-
-    res.json({
-      success: true,
-      sessionId,
-      planId,
-      billingCycle,
-      amount,
-      currency: "usd",
-      activatedCredits: planId === "syndicate" ? 1000 : planId === "pro" ? 100 : 5,
-      timestamp: new Date().toISOString()
-    });
-  });
-
-  // Credit pack purchase
-  app.post("/api/monetization/credits/checkout", (req, res) => {
-    const { packId, userId } = req.body;
-    console.log(`POST /api/monetization/credits/checkout for pack=${packId}, user=${userId}`);
-    const creditMap: Record<string, { credits: number; price: number }> = {
-      "pack-10": { credits: 10, price: 4.99 },
-      "pack-25": { credits: 25, price: 9.99 },
-      "pack-60": { credits: 60, price: 19.99 }
-    };
-
-    const selected = creditMap[packId] || creditMap["pack-10"];
-    const txId = "tx_cr_" + Math.random().toString(36).substring(2, 12);
-
-    res.json({
-      success: true,
-      txId,
-      creditsAdded: selected.credits,
-      price: selected.price,
-      timestamp: new Date().toISOString()
-    });
-  });
-
-  // Stripe Webhook Event Fulfillment Endpoint
-  app.post("/api/webhooks/stripe", (req, res) => {
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-    if (!webhookSecret) {
-      return res.status(503).json({ error: "Stripe webhook secret is not configured" });
-    }
-
-    const sigHeader = req.headers["stripe-signature"];
-    if (typeof sigHeader !== "string") {
-      return res.status(401).json({ error: "Missing stripe-signature header" });
-    }
-
-    const parts = Object.fromEntries(
-      sigHeader.split(",").map((kv) => {
-        const [k, v] = kv.split("=");
-        return [k?.trim(), v?.trim()];
-      })
-    );
-    const timestamp = parts["t"];
-    const signature = parts["v1"];
-    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
-
-    if (!timestamp || !signature || !rawBody) {
-      return res.status(401).json({ error: "Invalid stripe-signature format" });
-    }
-
-    const signedPayload = `${timestamp}.${rawBody.toString("utf8")}`;
-    const expectedSig = crypto
-      .createHmac("sha256", webhookSecret)
-      .update(signedPayload, "utf8")
-      .digest("hex");
-
-    const sigBuf = Buffer.from(signature, "hex");
-    const expectedBuf = Buffer.from(expectedSig, "hex");
-    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-      return res.status(401).json({ error: "Invalid Stripe webhook signature" });
-    }
-
-    const { type, data } = req.body;
-    console.log(`[Stripe Webhook Received] event: ${type}`);
-
-    // Handles subscription events and fulfillment
-    let result: Record<string, unknown> = { processed: true, event: type };
-    switch (type) {
-      case "customer.subscription.created":
-      case "customer.subscription.updated": {
-        const sub = data?.object || {};
-        result = {
-          processed: true,
-          event: type,
-          status: sub.status || "active",
-          tier: sub.metadata?.tier || "pro",
-          userId: sub.metadata?.userId || null,
+      const parsed = JSON.parse(rawText) as {
+        markers?: Array<{
+          type: string;
+          category: string;
+          timestamp: string;
+          confidence: number;
+          description: string;
+        }>;
+        summary?: {
+          overallScore: number;
+          positioningScore: number;
+          cooldownDiscipline: number;
+          aimStability: number;
+          recommendation: string;
         };
-        break;
-      }
-      case "customer.subscription.deleted": {
-        result = {
-          processed: true,
-          event: type,
-          status: "canceled",
-          tier: "recruit",
-          userId: data?.object?.metadata?.userId || null,
-        };
-        break;
-      }
-      case "invoice.payment_succeeded": {
-        result = {
-          processed: true,
-          event: type,
-          paid: true,
-          amount_paid: data?.object?.amount_paid || 0,
-        };
-        break;
-      }
-      default:
-        console.log(`Unhandled webhook event: ${type}`);
+      };
+
+      const generatedMarkers = (parsed.markers || []).slice(0, 6).map((m) => ({
+        id: "m_ai_" + Math.random().toString(36).substring(2, 9),
+        type: String(m.type || "Coaching Alert").slice(0, 100),
+        category: ["cooldown", "crosshair", "positioning", "audio_sync"].includes(m.category)
+          ? m.category
+          : "positioning",
+        timestamp: String(m.timestamp || "00:30").slice(0, 16),
+        confidence: Math.min(1, Math.max(0, Number(m.confidence) || 0.85)),
+        description: String(m.description || "").slice(0, 600),
+        author: "Buddy Sensei AI"
+      }));
+
+      res.json({
+        success: true,
+        videoName,
+        game,
+        durationSeconds,
+        model: "gemini-helium",
+        markers: generatedMarkers,
+        summary: parsed.summary || null
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to run Gemini VOD analysis.";
+      console.error("POST /api/ai/vod-breakdown error:", msg);
+      res.status(502).json({ error: msg });
     }
-
-    res.json(result);
-  });
-
-  // Customer Portal Session Generation
-  app.post("/api/monetization/customer-portal", (req, res) => {
-    const { userId, email } = req.body;
-    console.log(`POST /api/monetization/customer-portal for user=${userId}, email=${email}`);
-    res.json({
-      success: true,
-      portalUrl: `https://billing.stripe.com/p/session/test_${Math.random().toString(36).substring(2, 10)}`,
-      timestamp: new Date().toISOString()
-    });
-  });
-
-  // AI Multimodal VOD Breakdown Engine (Clinic AI Scan)
-  app.post("/api/ai/vod-breakdown", (req, res) => {
-    const { videoName, game = "Marvel Rivals", durationSeconds = 180, userId } = req.body;
-    console.log(`POST /api/ai/vod-breakdown for ${videoName} (${game}) by user ${userId}`);
-
-    // Generate comprehensive timestamped telemetry coaching breakdown
-    const generatedMarkers = [
-      {
-        id: "m_ai_" + Math.random().toString(36).substring(2, 9),
-        type: "Coaching Alert",
-        category: "cooldown",
-        timestamp: "00:42",
-        confidence: 0.96,
-        description: `Premature ability deployment during neutral poke. Save primary defensive cooldown for engage window in ${game}.`,
-        author: "Sensei Vision AI"
-      },
-      {
-        id: "m_ai_" + Math.random().toString(36).substring(2, 9),
-        type: "Telemetry Anomaly",
-        category: "crosshair",
-        timestamp: "01:18",
-        confidence: 0.92,
-        description: "Crosshair micro-drift detected: 4.8° below head level during corner sweep. Recalibrate DPI/in-game sensitivity.",
-        author: "Sensei Vision AI"
-      },
-      {
-        id: "m_ai_" + Math.random().toString(36).substring(2, 9),
-        type: "Optimal Play",
-        category: "positioning",
-        timestamp: "02:05",
-        confidence: 0.98,
-        description: "High-ground off-angle transition created 2.4s unimpeded damage corridor. Flawless execution.",
-        author: "Sensei Vision AI"
-      },
-      {
-        id: "m_ai_" + Math.random().toString(36).substring(2, 9),
-        type: "Input Diagnostic",
-        category: "audio_sync",
-        timestamp: "02:44",
-        confidence: 0.89,
-        description: "Audio cue registered 45ms before defensive dodge response. Reaction latency within top 8% percentile.",
-        author: "Sensei Vision AI"
-      }
-    ];
-
-    res.json({
-      success: true,
-      videoName,
-      game,
-      durationSeconds,
-      markers: generatedMarkers,
-      summary: {
-        overallScore: 88,
-        positioningScore: 94,
-        cooldownDiscipline: 76,
-        aimStability: 91,
-        recommendation: "Focus next 3 scrims on holding defensive cooldown until team initiates."
-      }
-    });
   });
 
   // --- ClientBase Coaching & Athlete Management API ---
@@ -485,8 +366,8 @@ async function startServer() {
     const churnRiskCount = clientBaseRoster.filter(c => c.churnRisk === "high" || c.status === "at_risk").length;
     const bottleneckCount = clientBaseRoster.filter(c => !c.hardwareStatus.fpsTargetMet || c.status === "bottlenecked").length;
 
-    // Monthly recurring value calculation: Syndicate @ $29.99, Pro @ $9.99
-    const mrrContribution = Number((syndicateCount * 29.99 + proCount * 9.99).toFixed(2));
+    // Track rank distribution without mock billing MRR
+    const mrrContribution = 0;
 
     const executiveAssessment = totalClients === 0
       ? {
@@ -510,7 +391,7 @@ async function startServer() {
           clientBaseHealth: `${totalClients} Real Enrolled Athlete${totalClients === 1 ? "" : "s"} Active (${avgSyncEfficiency}% Avg Sync Efficiency)`,
           strengths: [
             `${activeCoached} of ${totalClients} enrolled athletes maintaining active telemetry sync.`,
-            `Tier distribution: ${syndicateCount} Syndicate, ${proCount} Pro, ${recruitCount} Recruit ($${mrrContribution.toFixed(2)} MRR).`,
+            `Rank distribution: ${syndicateCount} Syndicate, ${proCount} Pro, ${recruitCount} Recruit.`,
             `${totalNeuralCreditsConsumed.toLocaleString()} total neural credits consumed across live sessions.`
           ],
           vulnerabilities: [
@@ -720,7 +601,7 @@ async function startServer() {
   });
 
   // =========================================================================
-  // --- BUDDY PLATFORM: IMPORT LITE ROUTES (XCG v2.0 ADDENDUM) ---
+  // --- BUDDY PLATFORM: SKILL ISSUE ROUTES (XCG v2.0 ADDENDUM) ---
   // =========================================================================
 
   // 1. Stack & Bedrock Telemetry Status
@@ -730,13 +611,13 @@ async function startServer() {
       githubRepo: "emergenceofone-glitch/Buddy",
       branch: "main",
       syncStatus: "connected",
-      framework: "TanStack Start v1 (React19 Vite7 SSR)",
-      styling: "Tailwind CSS v4 + shadcn/ui",
-      cloudProvider: "Lovable Cloud (Postgres + Auth + RLS)",
+      framework: "React 19 + Vite 6 + Express",
+      styling: "Tailwind CSS v4",
+      cloudProvider: "Firebase (Firestore + Auth + Security Rules)",
       aiGateway: {
-        model: "gemini-3.8-flash",
+        model: "gemini-helium",
         provider: "Google AI Studio",
-        status: process.env.GEMINI_API_KEY ? "active_key" : "proxy_active"
+        status: process.env.GEMINI_API_KEY ? "active_key" : "key_missing"
       },
       bedrockHardware: {
         console: "Xbox One",

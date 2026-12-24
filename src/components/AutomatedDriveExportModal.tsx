@@ -4,16 +4,13 @@ import {
   HardDrive,
   CheckCircle2,
   AlertTriangle,
-  Crown,
   Sparkles,
   RefreshCw,
   ExternalLink,
   Download,
   X,
-  ArrowRight,
   Check,
   Calendar,
-  Lock,
   Layers,
   Folder,
   FileSpreadsheet,
@@ -27,7 +24,6 @@ import {
   TrainingTask,
   ClinicMarker,
   Entity,
-  UserSubscriptionTier,
   ExportFrequency,
   ExportDatasetScope,
   AutomatedDriveExportConfig,
@@ -52,7 +48,6 @@ import {
 interface AutomatedDriveExportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  userTier: UserSubscriptionTier;
   tasks: TrainingTask[];
   clinicMarkers?: ClinicMarker[];
   entities?: Entity[];
@@ -64,14 +59,12 @@ interface AutomatedDriveExportModalProps {
   exportHistory: DriveExportLogItem[];
   onAddHistoryItem: (item: DriveExportLogItem) => void;
   onClearHistory: () => void;
-  onOpenSenseiPass: () => void;
   onShowNotification?: (msg: string) => void;
 }
 
 export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps> = ({
   isOpen,
   onClose,
-  userTier,
   tasks,
   clinicMarkers = [],
   entities = [],
@@ -83,7 +76,6 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
   exportHistory,
   onAddHistoryItem,
   onClearHistory,
-  onOpenSenseiPass,
   onShowNotification
 }) => {
   const [driveTokenState, setDriveTokenState] = useState<string | null>(() => getCachedDriveToken());
@@ -108,7 +100,6 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
   if (!isOpen) return null;
 
   const driveToken = driveTokenState || getCachedDriveToken();
-  const isEligibleTier = userTier === 'pro' || userTier === 'syndicate';
   const activePreset = presets.find(p => p.id === config.activePresetId);
 
   const handleConnectDrive = async (): Promise<string | null> => {
@@ -137,10 +128,6 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
   };
 
   const handleToggleEnable = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!isEligibleTier) {
-      onOpenSenseiPass();
-      return;
-    }
     const enabled = e.target.checked;
     onUpdateConfig({
       ...config,
@@ -466,17 +453,10 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
                 <h3 id="automated-export-modal-title" className="text-lg font-black italic uppercase tracking-tight text-white">
                   Automated Drive CSV Presets & Sync
                 </h3>
-                {isEligibleTier ? (
-                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 flex items-center gap-1">
-                    <Sparkles size={10} />
-                    {userTier.toUpperCase()} PASS
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 flex items-center gap-1">
-                    <Lock size={10} />
-                    QUICK BACKUP READY
-                  </span>
-                )}
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 flex items-center gap-1">
+                  <Sparkles size={10} />
+                  AUTO-SYNC READY
+                </span>
               </div>
               <p className="text-xs font-mono text-slate-400 uppercase tracking-wider">
                 1-click preset CSV backups & scheduled telemetry snapshots synced directly to Google Drive
@@ -755,37 +735,6 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
             </div>
           </div>
 
-          {/* TIER GATE CALLOUT (if Recruit, for background schedule automation) */}
-          {!isEligibleTier && (
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-cyan-950/50 via-slate-900 to-amber-950/30 border border-cyan-500/30 relative overflow-hidden shadow-xl">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <Crown size={16} className="text-cyan-400" />
-                    <h4 className="text-xs font-black italic uppercase text-white tracking-wide">
-                      Background Auto-Scheduler: Sensei Pro & Syndicate
-                    </h4>
-                  </div>
-                  <p className="text-[11px] text-slate-300">
-                    1-click Quick CSV Backups above work immediately. Upgrade to unlock hands-free background timer intervals (15m to Weekly).
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenSenseiPass();
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-mono text-[11px] font-bold uppercase tracking-wider shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <span>Upgrade Pass</span>
-                  <ArrowRight size={13} />
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* AUTOMATION TOGGLE & CUSTOM PARAMETERS */}
           <div className="p-5 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-4">
             <div className="flex items-center justify-between">
@@ -804,17 +753,14 @@ export const AutomatedDriveExportModal: React.FC<AutomatedDriveExportModalProps>
                   type="checkbox"
                   checked={config.enabled}
                   onChange={handleToggleEnable}
-                  disabled={!isEligibleTier}
                   className="sr-only peer"
                 />
-                <div className={`w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all ${
-                  isEligibleTier ? 'peer-checked:bg-cyan-500 cursor-pointer' : 'opacity-40 cursor-not-allowed'
-                }`}></div>
+                <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500 cursor-pointer"></div>
               </label>
             </div>
 
             {/* Next Scheduled Export Indicator */}
-            {config.enabled && isEligibleTier && (
+            {config.enabled && (
               <div className="p-3 bg-cyan-950/40 border border-cyan-500/30 rounded-xl flex items-center justify-between text-xs font-mono">
                 <div className="flex items-center gap-2 text-cyan-300">
                   <Clock size={14} className="animate-spin text-cyan-400" style={{ animationDuration: '6s' }} />

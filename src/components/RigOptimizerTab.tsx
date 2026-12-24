@@ -2,14 +2,10 @@ import React, { useState, useMemo, useRef } from 'react';
 import { 
   Gauge, ArrowUpRight, TrendingUp, 
   ShoppingBag, ShieldCheck, Bookmark, Bell, Check,
-  Upload, FileText, Zap
+  Upload, FileText
 } from 'lucide-react';
 import mockVendorData from '../data/mock_vendor.json';
 import { HardwareVendorItem } from '../types';
-
-interface RigOptimizerTabProps {
-  onOpenSenseiPass?: () => void;
-}
 
 const VENDOR_ITEMS: HardwareVendorItem[] = mockVendorData.flatMap((group) =>
   group.items.map((rawItem: { sku: string; price: number; description: string; vram_gb?: number; capacity_gb?: number }, idx: number) => {
@@ -59,7 +55,7 @@ const GPU_OPTIONS = [
   { name: 'NVIDIA GeForce RTX 3060', power: 42, vram: '12GB' }
 ];
 
-export const RigOptimizerTab: React.FC<RigOptimizerTabProps> = ({ onOpenSenseiPass }) => {
+export const RigOptimizerTab: React.FC = () => {
   // Bottleneck Calculator States
   const [selectedCpu, setSelectedCpu] = useState('AMD Ryzen 7 7800X3D');
   const [selectedGpu, setSelectedGpu] = useState('NVIDIA GeForce RTX 4080 Super');
@@ -270,13 +266,6 @@ export const RigOptimizerTab: React.FC<RigOptimizerTabProps> = ({ onOpenSenseiPa
           </p>
         </div>
 
-        <button
-          onClick={onOpenSenseiPass}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500/20 to-violet-500/20 hover:from-cyan-500/30 hover:to-violet-500/30 border border-cyan-500/40 text-cyan-300 font-mono text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-cyan-500/10"
-        >
-          <Zap size={14} className="text-cyan-400 animate-pulse" />
-          <span>Sensei Pass Perks</span>
-        </button>
       </div>
 
       {/* Affiliate Transparency Note */}

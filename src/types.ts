@@ -44,13 +44,13 @@ export type Tab =
   | 'scene'
   | 'crosspost'
   | 'twitch'
+  | 'youtube'
   | 'clientbase'
   | 'rig'
   | 'drive'
   | 'registry'
   | 'catalogue'
   | 'anomalies'
-  | 'pricing'
   | 'tests';
 
 export type UserSubscriptionTier = 'recruit' | 'pro' | 'syndicate';

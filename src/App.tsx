@@ -6,15 +6,11 @@ import {
   LayoutDashboard,
   Plus, Monitor, LogOut, Lock, Globe, Settings,
   ChevronLeft, ChevronRight, Sun, Moon,
-  TrendingUp, Crown, Sparkles, Flame, Check, Users,
+  TrendingUp, Sparkles, Users,
   PanelLeftClose, PanelLeftOpen, Menu, X,
-  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy, LogIn, Radio
+  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy, LogIn, Radio, Download, Youtube
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import {
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, 
-  Tooltip, ResponsiveContainer
-} from 'recharts';
 import { onAuthStateChanged, User as FirebaseUser, signOut } from 'firebase/auth';
 import { 
   collection, 
@@ -26,11 +22,12 @@ import {
   onSnapshot, 
   doc, 
   setDoc, 
+  updateDoc,
   deleteDoc,
   serverTimestamp,
   Unsubscribe 
 } from 'firebase/firestore';
-import { auth, db, configureAuthPersistence, clearRememberedCredentials, handleFirestoreError, OperationType } from './lib/firebase';
+import { auth, db, isCloudUser, configureAuthPersistence, clearRememberedCredentials, handleFirestoreError, OperationType } from './lib/firebase';
 import { setCachedDriveToken, getCachedDriveToken } from './lib/googleDrive';
 import { AuthScreen } from './components/AuthScreen';
 import { CylinderCatalogue } from './components/CylinderCatalogue';
@@ -38,7 +35,6 @@ import { SettingsModal } from './components/SettingsModal';
 import { GoogleDriveTab } from './components/GoogleDriveTab';
 import { CreateTaskModal } from './components/CreateTaskModal';
 import { AnomalyModal } from './components/AnomalyModal';
-import { SenseiPassModal } from './components/SenseiPassModal';
 import { RigOptimizerTab } from './components/RigOptimizerTab';
 import { ClientBaseTab } from './components/ClientBaseTab';
 import { AutomatedDriveExportModal } from './components/AutomatedDriveExportModal';
@@ -54,8 +50,10 @@ import { CrossPostStudioTab } from './components/CrossPostStudioTab';
 import { VerificationTestsTab } from './components/VerificationTestsTab';
 import { TheSceneTab } from './components/TheSceneTab';
 import { TwitchIntegrationTab } from './components/TwitchIntegrationTab';
+import { YouTubeTab } from './components/YouTubeTab';
 import { NotificationsCenter } from './components/NotificationsCenter';
 import { ToastStack } from './components/ToastStack';
+import { DashboardAnalyticsPanel } from './components/DashboardAnalyticsPanel';
 import {
   type AppAlert,
   type NotifyOptions,
@@ -92,7 +90,8 @@ import {
   executeTaskDriveExport,
   getFrequencyIntervalMs,
   BUILT_IN_EXPORT_PRESETS,
-  applyPresetToExportConfig
+  applyPresetToExportConfig,
+  exportSessionTelemetryToJson
 } from './lib/taskExportUtils';
 import { googleSignInWithDrive } from './lib/googleDrive';
 
@@ -249,6 +248,17 @@ const NavItem = ({ active, icon: Icon, label, onClick, collapsed, badgeCount, ba
   );
 };
 
+const NavSectionHeader = ({ label, collapsed, first }: { label: string; collapsed?: boolean; first?: boolean }) => {
+  if (collapsed) {
+    return first ? null : <div className="my-2 mx-3 h-px bg-slate-800/80" aria-hidden="true" />;
+  }
+  return (
+    <div className={`${first ? 'pt-1' : 'pt-4'} pb-1.5 px-4 text-[10px] font-mono uppercase tracking-[0.18em] text-slate-500/90 font-semibold`}>
+      {label}
+    </div>
+  );
+};
+
 const StatusBadge = ({ status }: { status: string }) => {
   const styles = {
     Synced: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
@@ -352,6 +362,7 @@ const App = () => {
   }, [appSettings.theme, appSettings.uiScale]);
   
   // Custom Dynamic Metrics States
+  const [sessionStartedAt] = useState<string>(() => new Date().toISOString());
   const [senseiMetrics, setSenseiMetrics] = useState<{ time: string; stability: number; throughput: number; latency: number; }[]>(MOCK_METRICS);
   const [neuralMatrix, setNeuralMatrix] = useState<{ label: string; val: string; change: string; icon: string; }[]>([
     { label: "Precision Weaves", val: "14", change: "+2", icon: "Zap" },
@@ -404,8 +415,7 @@ const App = () => {
     return tasks.filter(t => t.progress < 100).length;
   }, [tasks]);
 
-  // Monetization & Subscription Pass states
-  const [isSenseiPassOpen, setIsSenseiPassOpen] = useState(false);
+  // Pilot rank metadata (read-only from session/profile for exports)
   const [userTier, setUserTier] = useState<UserSubscriptionTier>(() => {
     try {
       const saved = localStorage.getItem('buddy_local_pilot_session');
@@ -434,7 +444,7 @@ const App = () => {
   const [alerts, setAlerts] = useState<AppAlert[]>(() => loadStoredAlerts());
   const [visibleToasts, setVisibleToasts] = useState<AppAlert[]>([]);
   const [isAlertsOpen, setIsAlertsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing'>('appearance');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud'>('appearance');
   const toastTimersRef = useRef<Map<string, number>>(new Map());
   const appSettingsRef = useRef<AppSettings>(appSettings);
   useEffect(() => {
@@ -509,6 +519,59 @@ const App = () => {
     },
     [pushNotification]
   );
+
+  const handleExportSessionTelemetryJson = useCallback(() => {
+    try {
+      const isCloudSynced = Boolean(
+        user && !user.uid.startsWith('sandbox_') && !user.uid.startsWith('local_')
+      );
+      const result = exportSessionTelemetryToJson({
+        sessionStartedAt,
+        activeTab,
+        pilot: {
+          displayName: user?.displayName || 'Public Explorer',
+          email: user?.email || null,
+          tier: userTier,
+          isAuthenticated: Boolean(user),
+          isCloudSynced,
+        },
+        realClientCount,
+        neuralCredits,
+        senseiMetrics,
+        neuralMatrix,
+        tasks,
+        clinicMarkers,
+        anomalies,
+        entities,
+      });
+      pushNotification(`Exported session telemetry (${result.formattedSize}) to ${result.fileName}`, {
+        category: 'system',
+        severity: 'success',
+        title: 'Session Telemetry Exported',
+      });
+    } catch (err) {
+      console.error('Failed to export session telemetry JSON:', err);
+      pushNotification('Failed to export session telemetry JSON. Please try again.', {
+        category: 'system',
+        severity: 'error',
+        title: 'Export Failed',
+      });
+    }
+  }, [
+    user,
+    sessionStartedAt,
+    activeTab,
+    userTier,
+    realClientCount,
+    neuralCredits,
+    senseiMetrics,
+    neuralMatrix,
+    tasks,
+    clinicMarkers,
+    anomalies,
+    entities,
+    pushNotification,
+  ]);
 
   const handleMarkAlertRead = useCallback((id: string) => {
     setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)));
@@ -783,10 +846,9 @@ const App = () => {
     }
   };
 
-  // Background timer for Automated Google Drive CSV Exports (Pro / Syndicate only)
+  // Background timer for Automated Google Drive CSV Exports (unlocked for all users)
   useEffect(() => {
-    const isEligibleTier = userTier === 'pro' || userTier === 'syndicate';
-    if (!isEligibleTier || !automatedExportConfig.enabled) {
+    if (!automatedExportConfig.enabled) {
       return;
     }
 
@@ -839,21 +901,17 @@ const App = () => {
 
     const timer = setInterval(checkAndRunExport, 30000);
     return () => clearInterval(timer);
-  }, [userTier, automatedExportConfig, tasks, clinicMarkers, entities, exportPresets, showProNotification]);
+  }, [automatedExportConfig, tasks, clinicMarkers, entities, exportPresets, showProNotification]);
 
   const [anomalySeverityFilter, setAnomalySeverityFilter] = useState<'All' | 'Critical' | 'Warning' | 'Info'>('All');
 
   const handleAutoRemediateAnomalies = () => {
-    if (userTier === 'recruit') {
-      setIsSenseiPassOpen(true);
-      return;
-    }
     setAnomalies(prev => prev.map(a => ({ ...a, resolved: true })));
-    pushNotification("All active anomalies resolved via automated remediation.", {
+    pushNotification("All active anomalies marked resolved.", {
       title: 'Anomalies Resolved',
       category: 'anomaly',
       severity: 'success',
-      source: 'Sensei Pro',
+      source: 'Buddy Diagnostics',
     });
   };
 
@@ -905,6 +963,31 @@ const App = () => {
         const filtered = prev.filter(t => t.id !== taskId);
         return [...filtered, { ...taskData, id: taskId }];
       });
+    }
+  };
+
+  const handleUpdateTaskTime = async (taskId: string, timeSpentMinutes: number) => {
+    const safeMinutes = Math.min(10000000, Math.max(0, Math.round(timeSpentMinutes)));
+    const targetTask = tasks.find(t => t.id === taskId);
+    setTasks(prev => prev.map(t => (t.id === taskId ? { ...t, timeSpent: safeMinutes } : t)));
+
+    if (!user || !isCloudUser(user)) {
+      return;
+    }
+    if (targetTask && targetTask.progress === 100) {
+      return;
+    }
+    if (taskId.endsWith('_default')) {
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, 'tasks', taskId), {
+        timeSpent: safeMinutes,
+        updatedAt: serverTimestamp()
+      });
+    } catch (e) {
+      console.warn("Could not sync task timeSpent to Firestore:", e);
     }
   };
 
@@ -1318,89 +1401,38 @@ const App = () => {
 
         {/* Scrollable Navigation List */}
         <nav aria-label="Main Navigation" className="flex-1 space-y-1 overflow-y-auto overflow-x-hidden pr-0.5 custom-scrollbar">
+          <NavSectionHeader label="Core Coaching" collapsed={isSidebarCollapsed} first />
           <NavItem active={activeTab === 'landing'} icon={Sparkles} label="Overview" onClick={() => setActiveTab('landing')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'dashboard'} icon={LayoutDashboard} label="Dashboard" onClick={() => setActiveTab('dashboard')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'chat'} icon={Bot} label="AI Coach" onClick={() => setActiveTab('chat')} collapsed={isSidebarCollapsed} badgeColor="cyan" />
-          <NavItem active={activeTab === 'library'} icon={Gamepad2} label="Game Tracker" onClick={() => setActiveTab('library')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'clinic'} icon={Monitor} label="The Clinic" onClick={() => setActiveTab('clinic')} collapsed={isSidebarCollapsed} badgeCount={1} badgeColor="red" />
+          <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => setActiveTab('locker')} collapsed={isSidebarCollapsed} badgeCount={activeTasksCount} badgeColor="cyan" />
+
+          <NavSectionHeader label="Squad & Meta" collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => setActiveTab('invites')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => setActiveTab('clientbase')} collapsed={isSidebarCollapsed} badgeCount={realClientCount} badgeColor="cyan" />
+          <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => setActiveTab('scene')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'library'} icon={Gamepad2} label="Game Tracker" onClick={() => setActiveTab('library')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'guides'} icon={BookOpen} label="Guides & Tips" onClick={() => setActiveTab('guides')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'recommendations'} icon={Sparkles} label="Recommendations" onClick={() => setActiveTab('recommendations')} collapsed={isSidebarCollapsed} />
-          <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => setActiveTab('invites')} collapsed={isSidebarCollapsed} />
-          <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => setActiveTab('locker')} collapsed={isSidebarCollapsed} badgeCount={activeTasksCount} badgeColor="cyan" />
-          <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => setActiveTab('scene')} collapsed={isSidebarCollapsed} />
-          <NavItem active={activeTab === 'twitch'} icon={Radio} label="Twitch" onClick={() => setActiveTab('twitch')} collapsed={isSidebarCollapsed} />
-          <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => setActiveTab('crosspost')} collapsed={isSidebarCollapsed} />
-          <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => setActiveTab('tests')} collapsed={isSidebarCollapsed} badgeCount={33} badgeColor="emerald" />
-          <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => setActiveTab('clientbase')} collapsed={isSidebarCollapsed} badgeCount={realClientCount} badgeColor="cyan" />
+          <NavItem active={activeTab === 'registry'} icon={Database} label="The Meta" onClick={() => setActiveTab('registry')} collapsed={isSidebarCollapsed} />
+
+          <NavSectionHeader label="Tools & Sync" collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'rig'} icon={Cpu} label="Rig Optimizer" onClick={() => setActiveTab('rig')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'drive'} icon={HardDrive} label="Google Drive" onClick={() => setActiveTab('drive')} collapsed={isSidebarCollapsed} />
-          <NavItem active={activeTab === 'registry'} icon={Database} label="The Meta" onClick={() => setActiveTab('registry')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'twitch'} icon={Radio} label="Twitch" onClick={() => setActiveTab('twitch')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'youtube'} icon={Youtube} label="YouTube" onClick={() => setActiveTab('youtube')} collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => setActiveTab('crosspost')} collapsed={isSidebarCollapsed} />
           <NavItem active={activeTab === 'catalogue'} icon={Box} label="3D Catalogue" onClick={() => setActiveTab('catalogue')} collapsed={isSidebarCollapsed} />
-          <NavItem active={activeTab === 'pricing'} icon={Crown} label="Sensei Pass" onClick={() => setActiveTab('pricing')} collapsed={isSidebarCollapsed} />
+
+          <NavSectionHeader label="System" collapsed={isSidebarCollapsed} />
+          <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => setActiveTab('tests')} collapsed={isSidebarCollapsed} badgeCount={33} badgeColor="emerald" />
           <NavItem active={activeTab === 'anomalies'} icon={AlertTriangle} label="Anomalies" onClick={() => setActiveTab('anomalies')} collapsed={isSidebarCollapsed} badgeCount={unresolvedAnomaliesCount} badgeColor="red" />
           <NavItem active={isSettingsOpen} icon={Settings} label="Settings" onClick={() => setIsSettingsOpen(true)} collapsed={isSidebarCollapsed} />
         </nav>
 
         {/* Bottom Sidebar Footer */}
         <div className="mt-auto pt-4 border-t border-slate-900/60 shrink-0">
-          {!isSidebarCollapsed && userTier === 'recruit' && (
-            <div className="mb-3 p-3 rounded-2xl bg-gradient-to-br from-cyan-950/40 via-slate-900 to-violet-950/40 border border-cyan-500/30 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
-                  <Crown size={12} />
-                  <span>Sensei Pro</span>
-                </span>
-                <span className="text-[9px] font-mono text-emerald-400">$9.99/mo</span>
-              </div>
-              <p className="text-[10px] text-slate-400 leading-tight">
-                Unlock automated Google Drive sync and AI precision VOD metrics.
-              </p>
-              <button
-                onClick={() => setIsSenseiPassOpen(true)}
-                className="w-full py-1.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 text-[10px] font-mono uppercase font-black tracking-wider rounded-lg transition-all cursor-pointer shadow-md shadow-cyan-500/15"
-              >
-                Upgrade to Pro
-              </button>
-            </div>
-          )}
-
-          {!isSidebarCollapsed && userTier !== 'recruit' && (
-            <div className="mb-3 p-3 rounded-2xl bg-slate-900/50 border border-cyan-500/30 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Crown size={14} className="text-cyan-400" />
-                <div className="text-[10px] font-mono">
-                  <div className="text-white font-bold">{userTier.toUpperCase()} PASS</div>
-                  <div className="text-slate-400">{neuralCredits} Credits Balance</div>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsSenseiPassOpen(true)}
-                className="text-[9px] font-mono text-cyan-400 hover:text-cyan-300 uppercase underline cursor-pointer"
-              >
-                Manage
-              </button>
-            </div>
-          )}
-
-          {isSidebarCollapsed && (
-            <div className="flex flex-col items-center gap-2 mb-3">
-              <button
-                type="button"
-                onClick={() => setIsSenseiPassOpen(true)}
-                className={`p-2.5 rounded-xl border transition-all cursor-pointer relative group ${
-                  userTier === 'recruit'
-                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
-                    : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-400 hover:bg-cyan-500/20'
-                }`}
-              >
-                <Crown size={16} />
-                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900/95 border border-cyan-500/30 text-cyan-300 text-[11px] font-mono uppercase tracking-wider rounded-xl shadow-2xl shadow-cyan-950/50 opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap z-50 backdrop-blur-md">
-                  {userTier.toUpperCase()} ({neuralCredits} CR)
-                </div>
-              </button>
-            </div>
-          )}
-
           {!isSidebarCollapsed ? (
             <>
               <CyberPanel className="p-3 bg-slate-900/30">
@@ -1577,25 +1609,32 @@ const App = () => {
 
               {/* Mobile Navigation List */}
               <nav aria-label="Mobile Navigation" className="flex-1 space-y-1 overflow-y-auto pr-0.5 custom-scrollbar">
+                <NavSectionHeader label="Core Coaching" first />
                 <NavItem active={activeTab === 'landing'} icon={Sparkles} label="Overview" onClick={() => { setActiveTab('landing'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'dashboard'} icon={LayoutDashboard} label="Dashboard" onClick={() => { setActiveTab('dashboard'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'chat'} icon={Bot} label="AI Coach" onClick={() => { setActiveTab('chat'); setIsMobileNavOpen(false); }} badgeColor="cyan" />
-                <NavItem active={activeTab === 'library'} icon={Gamepad2} label="Game Tracker" onClick={() => { setActiveTab('library'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'clinic'} icon={Monitor} label="The Clinic" onClick={() => { setActiveTab('clinic'); setIsMobileNavOpen(false); }} badgeCount={1} badgeColor="red" />
+                <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => { setActiveTab('locker'); setIsMobileNavOpen(false); }} badgeCount={activeTasksCount} badgeColor="cyan" />
+
+                <NavSectionHeader label="Squad & Meta" />
+                <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => { setActiveTab('invites'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => { setActiveTab('clientbase'); setIsMobileNavOpen(false); }} badgeCount={realClientCount} badgeColor="cyan" />
+                <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => { setActiveTab('scene'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'library'} icon={Gamepad2} label="Game Tracker" onClick={() => { setActiveTab('library'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'guides'} icon={BookOpen} label="Guides & Tips" onClick={() => { setActiveTab('guides'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'recommendations'} icon={Sparkles} label="Recommendations" onClick={() => { setActiveTab('recommendations'); setIsMobileNavOpen(false); }} />
-                <NavItem active={activeTab === 'invites'} icon={Key} label="Skill Issue" onClick={() => { setActiveTab('invites'); setIsMobileNavOpen(false); }} />
-                <NavItem active={activeTab === 'locker'} icon={Waves} label="Locker Room" onClick={() => { setActiveTab('locker'); setIsMobileNavOpen(false); }} badgeCount={activeTasksCount} badgeColor="cyan" />
-                <NavItem active={activeTab === 'scene'} icon={Trophy} label="The Scene" onClick={() => { setActiveTab('scene'); setIsMobileNavOpen(false); }} />
-                <NavItem active={activeTab === 'twitch'} icon={Radio} label="Twitch" onClick={() => { setActiveTab('twitch'); setIsMobileNavOpen(false); }} />
-                <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => { setActiveTab('crosspost'); setIsMobileNavOpen(false); }} />
-                <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => { setActiveTab('tests'); setIsMobileNavOpen(false); }} badgeCount={33} badgeColor="emerald" />
-                <NavItem active={activeTab === 'clientbase'} icon={Users} label="ClientBase" onClick={() => { setActiveTab('clientbase'); setIsMobileNavOpen(false); }} badgeCount={realClientCount} badgeColor="cyan" />
+                <NavItem active={activeTab === 'registry'} icon={Database} label="The Meta" onClick={() => { setActiveTab('registry'); setIsMobileNavOpen(false); }} />
+
+                <NavSectionHeader label="Tools & Sync" />
                 <NavItem active={activeTab === 'rig'} icon={Cpu} label="Rig Optimizer" onClick={() => { setActiveTab('rig'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'drive'} icon={HardDrive} label="Google Drive" onClick={() => { setActiveTab('drive'); setIsMobileNavOpen(false); }} />
-                <NavItem active={activeTab === 'registry'} icon={Database} label="The Meta" onClick={() => { setActiveTab('registry'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'twitch'} icon={Radio} label="Twitch" onClick={() => { setActiveTab('twitch'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'youtube'} icon={Youtube} label="YouTube" onClick={() => { setActiveTab('youtube'); setIsMobileNavOpen(false); }} />
+                <NavItem active={activeTab === 'crosspost'} icon={Share2} label="Cross-Post" onClick={() => { setActiveTab('crosspost'); setIsMobileNavOpen(false); }} />
                 <NavItem active={activeTab === 'catalogue'} icon={Box} label="3D Catalogue" onClick={() => { setActiveTab('catalogue'); setIsMobileNavOpen(false); }} />
-                <NavItem active={activeTab === 'pricing'} icon={Crown} label="Sensei Pass" onClick={() => { setActiveTab('pricing'); setIsMobileNavOpen(false); }} />
+
+                <NavSectionHeader label="System" />
+                <NavItem active={activeTab === 'tests'} icon={CheckCircle2} label="33 Tests" onClick={() => { setActiveTab('tests'); setIsMobileNavOpen(false); }} badgeCount={33} badgeColor="emerald" />
                 <NavItem active={activeTab === 'anomalies'} icon={AlertTriangle} label="Anomalies" onClick={() => { setActiveTab('anomalies'); setIsMobileNavOpen(false); }} badgeCount={unresolvedAnomaliesCount} badgeColor="red" />
                 <NavItem active={isSettingsOpen} icon={Settings} label="Settings" onClick={() => { setIsSettingsOpen(true); setIsMobileNavOpen(false); }} />
               </nav>
@@ -1614,7 +1653,7 @@ const App = () => {
                       )}
                       <div className="min-w-0">
                         <div className="text-[10px] font-mono text-white truncate font-extrabold">{user.displayName || 'PILOT'}</div>
-                        <div className="text-[9px] font-mono text-cyan-400 font-bold uppercase">{userTier} PASS</div>
+                        <div className="text-[9px] font-mono text-cyan-400 font-bold uppercase">Skill Issue Pilot</div>
                       </div>
                     </div>
                     <button 
@@ -1727,48 +1766,6 @@ const App = () => {
                  <span>Sign In</span>
                </button>
              )}
-
-             {/* Sensei Pass Tier Badge & Upgrade CTA */}
-             <button
-               type="button"
-               onClick={() => setIsSenseiPassOpen(true)}
-               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono font-bold tracking-wider transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
-                 userTier === 'syndicate'
-                   ? 'bg-violet-500/15 border-violet-500/40 text-violet-300 shadow-[0_0_12px_rgba(139,92,246,0.2)]'
-                   : userTier === 'pro'
-                     ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.2)]'
-                     : 'bg-gradient-to-r from-cyan-500/10 to-amber-500/10 border-amber-500/30 text-amber-300 hover:border-amber-400'
-               }`}
-               title="Open Sensei Pass & Monetization Hub"
-             >
-               {userTier === 'syndicate' ? (
-                 <Flame size={13} className="text-violet-400 shrink-0" aria-hidden="true" />
-               ) : userTier === 'pro' ? (
-                 <Crown size={13} className="text-cyan-400 shrink-0" aria-hidden="true" />
-               ) : (
-                 <Crown size={13} className="text-amber-400 shrink-0" aria-hidden="true" />
-               )}
-               <span>
-                 {userTier === 'syndicate'
-                   ? 'SYNDICATE'
-                   : userTier === 'pro'
-                     ? 'SENSEI PRO'
-                     : 'UPGRADE TO PRO'}
-               </span>
-             </button>
-
-             {/* Neural Compute Credits Counter */}
-             <button
-               type="button"
-               onClick={() => setIsSenseiPassOpen(true)}
-               aria-label={`Neural Compute Credits: ${neuralCredits}. Click to refill.`}
-               className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-900/60 border border-slate-800 hover:border-violet-500/40 rounded-full text-[11px] font-mono text-slate-300 hover:text-white transition-all cursor-pointer whitespace-nowrap shrink-0"
-               title="Neural Compute Credits (Click to Refill)"
-             >
-               <Zap size={12} className="text-amber-400 shrink-0" aria-hidden="true" />
-               <span className="font-bold tabular-nums">{neuralCredits}</span>
-               <span className="text-[9px] text-slate-500 font-normal">CR</span>
-             </button>
 
              <div className="relative hidden md:block">
                 <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" aria-hidden="true" />
@@ -1926,6 +1923,21 @@ const App = () => {
               </motion.div>
             )}
 
+            {activeTab === 'youtube' && (
+              <motion.div
+                key="youtube"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <YouTubeTab
+                  user={user}
+                  onNotify={showProNotification}
+                  onOpenCrossPost={() => setActiveTab('crosspost')}
+                />
+              </motion.div>
+            )}
+
             {activeTab === 'crosspost' && (
               <motion.div 
                 key="crosspost"
@@ -1933,7 +1945,10 @@ const App = () => {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -10 }}
               >
-                <CrossPostStudioTab onOpenTwitch={() => setActiveTab('twitch')} />
+                <CrossPostStudioTab
+                  onOpenTwitch={() => setActiveTab('twitch')}
+                  onOpenYouTube={() => setActiveTab('youtube')}
+                />
               </motion.div>
             )}
 
@@ -1956,35 +1971,33 @@ const App = () => {
                 exit={{ opacity: 0, y: -10 }}
                 className="space-y-8"
               >
-                {/* Hero / System Status */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                  <div className="lg:col-span-2">
-                    <CyberPanel title="Operational Tempo (Matches/Hr)" icon={Activity} className="p-6">
-                      <div className="h-64 mt-4">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={senseiMetrics}>
-                            <defs>
-                              <linearGradient id="cyanGradient" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.3}/>
-                                <stop offset="95%" stopColor="#22d3ee" stopOpacity={0}/>
-                              </linearGradient>
-                            </defs>
-                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
-                            <XAxis dataKey="time" hide />
-                            <YAxis domain={[0, 500]} hide />
-                            <Tooltip 
-                              contentStyle={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: '10px', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }} 
-                              itemStyle={{ color: '#06b6d4' }}
-                            />
-                            <Area type="monotone" dataKey="throughput" stroke="#22d3ee" fillOpacity={1} fill="url(#cyanGradient)" />
-                            <Area type="monotone" dataKey="stability" stroke="#a855f7" fillOpacity={0} />
-                          </AreaChart>
-                        </ResponsiveContainer>
-                      </div>
-                    </CyberPanel>
+                {/* Dashboard Header & Export */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-2xl font-bold tracking-tight text-white">Dashboard</h2>
+                    <p className="text-xs font-mono text-slate-400 mt-1">
+                      Live operational metrics, support nodes, and session telemetry
+                    </p>
                   </div>
-                  
-                  <div className="space-y-6">
+                  <button
+                    id="btn-export-session-telemetry-json"
+                    type="button"
+                    onClick={handleExportSessionTelemetryJson}
+                    aria-label="Export current session telemetry and metrics as JSON"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-cyan-500/50 text-cyan-400 text-xs font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    <span>Export JSON</span>
+                  </button>
+                </div>
+
+                {/* Interactive Analytics Panel */}
+                <DashboardAnalyticsPanel
+                  senseiMetrics={senseiMetrics}
+                  tasks={tasks}
+                  anomalies={anomalies}
+                  onNotify={pushNotification}
+                  rightRailSlot={
                     <CyberPanel title="Lead support Nodes" icon={Link} className="p-4">
                        <div className="space-y-4 py-2">
                           {[
@@ -2008,8 +2021,8 @@ const App = () => {
                           ))}
                        </div>
                     </CyberPanel>
-                  </div>
-                </div>
+                  }
+                />
 
                 {/* ClientBase Cohort Assessment Banner */}
                 <div className="relative group overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900/90 via-slate-950 to-cyan-950/40 border border-cyan-500/30 p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
@@ -2152,7 +2165,11 @@ const App = () => {
                 exit={{ opacity: 0 }}
                 className="space-y-6"
               >
-                <LockerRoomTab />
+                <LockerRoomTab
+                  externalTasks={tasks}
+                  isCloudSynced={Boolean(user && isCloudUser(user))}
+                  onUpdateTaskTime={handleUpdateTaskTime}
+                />
               </motion.div>
             )}
 
@@ -2187,8 +2204,6 @@ const App = () => {
                   user={user} 
                   tasks={tasks} 
                   clinicMarkers={clinicMarkers} 
-                  userTier={userTier}
-                  onOpenSenseiPass={() => setIsSenseiPassOpen(true)}
                   onOpenAutomatedExportModal={() => setIsAutomatedExportModalOpen(true)}
                   automatedExportConfig={automatedExportConfig}
                   exportPresets={exportPresets}
@@ -2196,6 +2211,7 @@ const App = () => {
                   onQuickBackupPreset={handleQuickBackupPreset}
                   exportHistory={exportHistory}
                   onTriggerExportNow={handleTriggerAutomatedExportNow}
+                  onExportSessionJson={handleExportSessionTelemetryJson}
                 />
               </motion.div>
             )}
@@ -2213,16 +2229,25 @@ const App = () => {
                     <h2 className="text-3xl font-black italic tracking-tighter uppercase text-white">Anomalies & Telemetry</h2>
                     <p className="text-xs font-mono text-slate-500 uppercase tracking-widest mt-1">Real-time system diagnostics & threat response</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportSessionTelemetryJson}
+                      aria-label="Export session telemetry and anomalies as JSON"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-cyan-500/50 text-slate-200 hover:text-cyan-400 font-mono text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>Export JSON</span>
+                    </button>
                     <button
                       onClick={handleAutoRemediateAnomalies}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-violet-500/20 hover:from-cyan-500/30 hover:to-violet-500/30 border border-cyan-500/40 text-cyan-300 font-mono text-xs font-bold uppercase transition-all shadow-sm cursor-pointer"
-                      title={userTier === 'recruit' ? 'Sensei Pro Feature: Upgrade to run AI remediation' : 'Execute AI Auto-Remediation Script'}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-violet-500/20 hover:from-cyan-500/30 hover:to-violet-500/30 border border-cyan-500/40 text-cyan-300 font-mono text-xs font-bold uppercase transition-all shadow-sm cursor-pointer whitespace-nowrap shrink-0"
+                      title="Mark all active anomalies as resolved"
                     >
                       <Sparkles size={13} className="text-cyan-400" />
-                      <span>{userTier === 'recruit' ? 'Auto-Remediate (Pro)' : 'Auto-Remediate All'}</span>
+                      <span>Resolve All</span>
                     </button>
-                    <span className="text-[10px] font-mono px-3 py-1 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 font-bold">
+                    <span className="text-[10px] font-mono px-3 py-1 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 font-bold whitespace-nowrap">
                       {anomalies.filter(a => !a.resolved).length} ACTIVE INCIDENTS
                     </span>
                   </div>
@@ -2296,118 +2321,7 @@ const App = () => {
                 exit={{ opacity: 0, y: -15 }}
                 className="space-y-6"
               >
-                <RigOptimizerTab onOpenSenseiPass={() => setIsSenseiPassOpen(true)} />
-              </motion.div>
-            )}
-
-            {activeTab === 'pricing' && (
-              <motion.div 
-                key="pricing"
-                initial={{ opacity: 0, y: 15 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -15 }}
-                className="space-y-8"
-              >
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-3">
-                      <h2 className="text-3xl font-black italic tracking-tighter uppercase text-white">Sensei Pass</h2>
-                      <span className={`text-xs font-mono font-bold px-3 py-1 rounded-full uppercase ${
-                        userTier === 'syndicate' ? 'bg-violet-500/20 text-violet-300 border border-violet-500/40' :
-                        userTier === 'pro' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' :
-                        'bg-slate-800 text-slate-300 border border-slate-700'
-                      }`}>
-                        {userTier === 'syndicate' ? 'ESPORTS SYNDICATE' : userTier === 'pro' ? 'SENSEI PRO ACTIVE' : 'RECRUIT FREE'}
-                      </span>
-                    </div>
-                    <p className="text-xs font-mono text-slate-400 uppercase tracking-widest mt-1">
-                      Choose the competitive tier configured for your playstyle, scrim velocity, and telemetry goals
-                    </p>
-                  </div>
-
-                  <button
-                    onClick={() => setIsSenseiPassOpen(true)}
-                    className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 hover:from-cyan-400 hover:to-violet-500 text-slate-950 font-mono text-xs font-black uppercase tracking-wider transition-all shadow-lg shadow-cyan-500/20 cursor-pointer"
-                  >
-                    <Sparkles size={14} />
-                    <span>Manage / Upgrade Pass</span>
-                  </button>
-                </div>
-
-                {/* 3 Tier Overview Cards */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {/* Free */}
-                  <div className="p-6 bg-slate-950/60 border border-slate-800 rounded-3xl space-y-4 flex flex-col justify-between">
-                    <div>
-                      <div className="flex justify-between items-center text-xs font-mono text-slate-400 uppercase mb-2">
-                        <span>Recruit</span>
-                        {userTier === 'recruit' && <span className="text-[10px] text-cyan-400 font-bold">CURRENT</span>}
-                      </div>
-                      <div className="text-3xl font-black italic text-white mb-2">$0</div>
-                      <p className="text-xs text-slate-400 mb-4">Baseline telemetry for casual competitive grinders.</p>
-                      <ul className="space-y-2 text-xs font-mono text-slate-400">
-                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> 3 Anomaly monitors</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> 5 AI VOD clip credits</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> Manual Drive backup</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-slate-500" /> Rig Bottleneck Doctor</li>
-                      </ul>
-                    </div>
-                    <button
-                      onClick={() => setIsSenseiPassOpen(true)}
-                      className="w-full py-2.5 rounded-xl border border-slate-800 text-xs font-mono uppercase text-slate-400 hover:text-white transition-colors cursor-pointer"
-                    >
-                      {userTier === 'recruit' ? 'Current Tier' : 'Downgrade'}
-                    </button>
-                  </div>
-
-                  {/* Pro */}
-                  <div className="p-6 bg-gradient-to-b from-cyan-950/30 to-slate-950 border border-cyan-500/50 rounded-3xl space-y-4 flex flex-col justify-between ring-1 ring-cyan-500/30 shadow-xl shadow-cyan-500/10">
-                    <div>
-                      <div className="flex justify-between items-center text-xs font-mono text-cyan-400 uppercase font-bold mb-2">
-                        <span className="flex items-center gap-1.5"><Crown size={14} /> Sensei Pro</span>
-                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-bold">POPULAR</span>
-                      </div>
-                      <div className="text-3xl font-black italic text-white mb-2">$9.99 <span className="text-xs font-mono text-slate-400">/ mo</span></div>
-                      <p className="text-xs text-slate-300 mb-4">For serious ranked climbers needing AI VOD debriefs & auto telemetry.</p>
-                      <ul className="space-y-2 text-xs font-mono text-slate-200">
-                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> Unlimited telemetry anomalies</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> 100 monthly AI VOD credits</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> Auto Google Drive sync</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-cyan-400" /> Auto-remediation script engine</li>
-                      </ul>
-                    </div>
-                    <button
-                      onClick={() => setIsSenseiPassOpen(true)}
-                      className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-mono uppercase font-black tracking-wider transition-all shadow-md shadow-cyan-500/20 cursor-pointer"
-                    >
-                      {userTier === 'pro' ? 'Active Pass' : 'Upgrade to Pro'}
-                    </button>
-                  </div>
-
-                  {/* Syndicate */}
-                  <div className="p-6 bg-slate-950/60 border border-violet-500/40 rounded-3xl space-y-4 flex flex-col justify-between">
-                    <div>
-                      <div className="flex justify-between items-center text-xs font-mono text-violet-400 uppercase font-bold mb-2">
-                        <span className="flex items-center gap-1.5"><Flame size={14} /> Syndicate</span>
-                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 font-bold">TEAMS</span>
-                      </div>
-                      <div className="text-3xl font-black italic text-white mb-2">$29.99 <span className="text-xs font-mono text-slate-400">/ mo</span></div>
-                      <p className="text-xs text-slate-400 mb-4">For scrim teams, collegiate clubs, and private coaches.</p>
-                      <ul className="space-y-2 text-xs font-mono text-slate-300">
-                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> Unlimited AI VOD analysis</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> 10-seat collaborative review</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> Shared team meta playbooks</li>
-                        <li className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> Dedicated low-latency node</li>
-                      </ul>
-                    </div>
-                    <button
-                      onClick={() => setIsSenseiPassOpen(true)}
-                      className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-mono uppercase font-black tracking-wider transition-all cursor-pointer"
-                    >
-                      {userTier === 'syndicate' ? 'Active Syndicate' : 'Get Syndicate'}
-                    </button>
-                  </div>
-                </div>
+                <RigOptimizerTab />
               </motion.div>
             )}
 
@@ -2494,10 +2408,6 @@ const App = () => {
           localStorage.setItem('buddy_app_settings', JSON.stringify(newSettings));
           document.body.setAttribute('data-theme', newSettings.theme);
         }}
-        onOpenSenseiPass={() => {
-          setIsSettingsOpen(false);
-          setIsSenseiPassOpen(true);
-        }}
         onRequireAuth={() => setIsAuthModalOpen(true)}
       />
 
@@ -2514,22 +2424,9 @@ const App = () => {
         onResolve={handleResolveAnomaly}
       />
 
-      <SenseiPassModal
-        isOpen={isSenseiPassOpen}
-        onClose={() => setIsSenseiPassOpen(false)}
-        currentUser={user ? { ...user, tier: userTier, neuralCredits } : null}
-        onPlanChanged={(newTier, newCredits) => {
-          setUserTier(newTier);
-          setNeuralCredits(newCredits);
-          showProNotification(`Sensei Pass updated to ${newTier.toUpperCase()}! Compute balance: ${newCredits} CR`);
-        }}
-        onRequireAuth={() => setIsAuthModalOpen(true)}
-      />
-
       <AutomatedDriveExportModal
         isOpen={isAutomatedExportModalOpen}
         onClose={() => setIsAutomatedExportModalOpen(false)}
-        userTier={userTier}
         tasks={tasks}
         clinicMarkers={clinicMarkers}
         entities={entities}
@@ -2541,7 +2438,6 @@ const App = () => {
         exportHistory={exportHistory}
         onAddHistoryItem={handleAddExportHistoryItem}
         onClearHistory={handleClearExportHistory}
-        onOpenSenseiPass={() => setIsSenseiPassOpen(true)}
         onShowNotification={showProNotification}
       />
 

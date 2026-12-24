@@ -116,8 +116,10 @@ export const ClinicTab: React.FC<ClinicTabProps> = ({
   const [coachQuery, setCoachQuery] = useState('');
 
   const [scanningVod, setScanningVod] = useState(false);
+  const [vodClipNotes, setVodClipNotes] = useState('');
   const [scanSummary, setScanSummary] = useState<VodBreakdownSummary | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusIsError, setStatusIsError] = useState(false);
 
   const [isAddMarkerOpen, setIsAddMarkerOpen] = useState(false);
   const [newMarkerType, setNewMarkerType] = useState('Precision Weave');
@@ -280,6 +282,7 @@ export const ClinicTab: React.FC<ClinicTabProps> = ({
   const handleRunVodScan = async () => {
     setScanningVod(true);
     setStatusNotice(null);
+    setStatusIsError(false);
     try {
       const res = await fetch('/api/ai/vod-breakdown', {
         method: 'POST',
@@ -288,10 +291,18 @@ export const ClinicTab: React.FC<ClinicTabProps> = ({
           videoName: 'Brain_Wash_Kabayan_Midtown_VOD.mp4',
           game: 'Marvel Rivals / Cyberpunk 2077',
           durationSeconds: TOTAL_DURATION_SEC,
+          clipNotes: vodClipNotes.trim(),
+          existingMarkers: sortedMarkers.slice(0, 10).map((m) => ({
+            timestamp: m.timestamp,
+            type: m.type,
+            description: m.description,
+          })),
         })
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
       if (data.summary) {
         setScanSummary(data.summary);
       }
@@ -309,7 +320,7 @@ export const ClinicTab: React.FC<ClinicTabProps> = ({
             timestamp: marker.timestamp,
             confidence: marker.confidence,
             description: marker.description,
-            author: marker.author || 'Sensei Vision AI',
+            author: marker.author || 'Buddy Sensei AI',
             category: marker.category
           });
         } else {
@@ -317,14 +328,17 @@ export const ClinicTab: React.FC<ClinicTabProps> = ({
         }
       }
 
+      setStatusIsError(false);
       if (newUnique.length > 0) {
-        setStatusNotice(`AI VOD Scan extracted ${newUnique.length} new telemetry marker(s).`);
+        setStatusNotice(`Gemini VOD Scan extracted ${newUnique.length} new telemetry marker(s).`);
       } else {
-        setStatusNotice('AI VOD Scan complete — all detected events are already indexed.');
+        setStatusNotice('Gemini VOD Scan complete — all detected events are already indexed.');
       }
-    } catch (err) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'AI VOD Scan failed to complete.';
       console.error('AI VOD Scan error:', err);
-      setStatusNotice('AI VOD Scan failed to complete. Check server connection.');
+      setStatusIsError(true);
+      setStatusNotice(msg);
     } finally {
       setScanningVod(false);
     }
@@ -385,6 +399,14 @@ export const ClinicTab: React.FC<ClinicTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={vodClipNotes}
+            onChange={(e) => setVodClipNotes(e.target.value)}
+            placeholder="Optional clip notes for AI scan..."
+            aria-label="Optional clip notes for AI VOD scan"
+            className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 focus:border-cyan-500/60 focus:outline-none text-xs font-mono text-slate-200 placeholder-slate-500 w-56"
+          />
           <button
             type="button"
             onClick={handleRunVodScan}
@@ -413,13 +435,13 @@ export const ClinicTab: React.FC<ClinicTabProps> = ({
           role="status"
           aria-live="polite"
           className={`px-4 py-2.5 rounded-xl border text-xs font-mono flex items-center justify-between gap-3 ${
-            telemetryError && !statusNotice
+            statusIsError || (telemetryError && !statusNotice)
               ? 'bg-amber-950/40 border-amber-500/40 text-amber-300'
               : 'bg-cyan-950/40 border-cyan-500/40 text-cyan-300'
           }`}
         >
           <span className="flex items-center gap-2">
-            {telemetryError && !statusNotice ? (
+            {statusIsError || (telemetryError && !statusNotice) ? (
               <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
             ) : (
               <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />

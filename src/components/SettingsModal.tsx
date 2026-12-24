@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   X, Volume2, VolumeX, Bell, Sun, Moon, Sliders, Check, 
   RotateCcw, Sparkles, ShieldCheck, Palette, Zap, Radio, BellOff,
-  Key, Trash2, HardDrive, Lock, CreditCard, Users, ExternalLink, Crown
+  Key, Trash2, HardDrive, Lock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
@@ -25,9 +25,8 @@ interface SettingsModalProps {
   user: FirebaseUser | AppUser | null;
   settings: AppSettings;
   onUpdateSettings: (newSettings: AppSettings) => void;
-  onOpenSenseiPass?: () => void;
   onRequireAuth?: () => void;
-  initialTab?: 'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing';
+  initialTab?: 'appearance' | 'audio' | 'notifications' | 'cloud';
   onTestNotification?: (category: 'system' | 'task' | 'anomaly') => void;
 }
 
@@ -70,12 +69,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   user,
   settings,
   onUpdateSettings,
-  onOpenSenseiPass,
   onRequireAuth,
   initialTab = 'appearance',
   onTestNotification,
 }) => {
-  const [activeTab, setActiveTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud' | 'billing'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud'>(initialTab);
   const [wasOpen, setWasOpen] = useState(isOpen);
   if (isOpen !== wasOpen) {
     setWasOpen(isOpen);
@@ -87,13 +85,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [prevSettings, setPrevSettings] = useState<AppSettings>(settings);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [isLoadingPortal, setIsLoadingPortal] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [teamMembers, setTeamMembers] = useState([
-    { email: (user as AppUser)?.email || 'pilot@buddysensei.net', role: 'Captain (Owner)', status: 'Active' },
-    { email: 'apex_shotcaller@scrim.gg', role: 'Coach', status: 'Active' },
-    { email: 'duo_support@scrim.gg', role: 'Player', status: 'Pending Invite' }
-  ]);
 
   const [isSendingReset, setIsSendingReset] = useState(false);
 
@@ -113,40 +104,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } finally {
       setIsSendingReset(false);
     }
-  };
-
-  const handleOpenStripePortal = async () => {
-    setIsLoadingPortal(true);
-    try {
-      const res = await fetch('/api/monetization/customer-portal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: (user as AppUser)?.uid || 'pilot',
-          email: (user as AppUser)?.email || 'pilot@buddysensei.net'
-        })
-      });
-      const data = await res.json();
-      if (data.portalUrl) {
-        showToast("Stripe Customer Portal session verified & synced in sandbox mode");
-      }
-    } catch (err) {
-      console.warn("Portal fetch error:", err);
-      showToast("Opened simulated Stripe billing dashboard");
-    } finally {
-      setIsLoadingPortal(false);
-    }
-  };
-
-  const handleSendInvite = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inviteEmail || !inviteEmail.includes('@')) {
-      showToast("Please provide a valid teammate email");
-      return;
-    }
-    setTeamMembers(prev => [...prev, { email: inviteEmail, role: 'Player', status: 'Invite Sent' }]);
-    setInviteEmail('');
-    showToast("Syndicate seat invite dispatched via email");
   };
 
   if (prevSettings !== settings) {
@@ -325,16 +282,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }`}
             >
               <ShieldCheck size={14} /> Cloud & Account
-            </button>
-            <button
-              onClick={() => setActiveTab('billing')}
-              className={`flex items-center gap-2 px-4 py-2.5 text-xs font-mono uppercase tracking-wider border-b-2 transition-all ${
-                activeTab === 'billing'
-                  ? 'border-cyan-400 text-cyan-400 bg-cyan-500/5'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <CreditCard size={14} /> Billing & Syndicate
             </button>
           </div>
 
@@ -977,126 +924,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {/* --- TAB 5: BILLING & SYNDICATE TEAM --- */}
-            {activeTab === 'billing' && (
-              <div className="space-y-6">
-                {/* Active Plan Overview Card */}
-                <div className="p-5 bg-gradient-to-br from-cyan-950/30 via-slate-900/60 to-slate-950 border border-cyan-500/40 rounded-2xl space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-2 bg-cyan-500/10 rounded-xl text-cyan-400 border border-cyan-500/20">
-                        <Crown size={18} />
-                      </div>
-                      <div>
-                        <h4 className="text-sm font-black italic uppercase text-white">Active Subscription</h4>
-                        <p className="text-[10px] font-mono text-slate-400">
-                          Tier: <strong className="text-cyan-400">{((user as AppUser)?.tier || 'recruit').toUpperCase()}</strong> • 
-                          Status: <span className="text-emerald-400 font-bold uppercase">Active</span>
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => onOpenSenseiPass?.()}
-                      className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-md shadow-cyan-500/20"
-                    >
-                      Change Pass
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-xs font-mono">
-                    <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-                      <div className="text-[10px] text-slate-400 uppercase">Billing Cycle</div>
-                      <div className="text-sm font-bold text-white uppercase mt-0.5">
-                        {(user as AppUser)?.billingCycle || 'Annual'} (-25%)
-                      </div>
-                    </div>
-                    <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-                      <div className="text-[10px] text-slate-400 uppercase">Neural Credits</div>
-                      <div className="text-sm font-bold text-cyan-400 mt-0.5">
-                        {(user as AppUser)?.neuralCredits ?? 5} Available
-                      </div>
-                    </div>
-                    <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-                      <div className="text-[10px] text-slate-400 uppercase">Next Invoice</div>
-                      <div className="text-sm font-bold text-slate-300 mt-0.5">Oct 26, 2026</div>
-                    </div>
-                  </div>
-
-                  {/* Customer Portal Link */}
-                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-800/80">
-                    <span className="text-[11px] font-mono text-slate-400">
-                      Need receipts, tax invoices, or update your credit card on file?
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isLoadingPortal}
-                      onClick={handleOpenStripePortal}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-slate-200 text-xs font-mono uppercase font-bold transition-all cursor-pointer disabled:opacity-50"
-                    >
-                      <ExternalLink size={12} />
-                      <span>{isLoadingPortal ? 'Loading...' : 'Stripe Customer Portal'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Multi-Seat Scrim Team Management (Syndicate Tier Feature) */}
-                <div className="p-5 bg-slate-900/40 border border-slate-800 rounded-2xl space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-xs font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
-                        <Users size={16} className="text-violet-400" /> Scrim Squad & Shared Meta Playbooks
-                      </h4>
-                      <p className="text-[10px] font-mono text-slate-400 mt-0.5">
-                        Assign multi-seat collaborative VOD debrief licenses (Up to 10 members)
-                      </p>
-                    </div>
-
-                    <span className="px-2.5 py-0.5 rounded-full bg-violet-500/10 border border-violet-500/30 text-[10px] font-mono text-violet-400 font-bold uppercase">
-                      {teamMembers.length} / 10 SEATS
-                    </span>
-                  </div>
-
-                  {/* Invite form */}
-                  <form onSubmit={handleSendInvite} className="flex gap-2">
-                    <input
-                      type="email"
-                      value={inviteEmail}
-                      onChange={(e) => setInviteEmail(e.target.value)}
-                      placeholder="teammate@esports.gg"
-                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-violet-500/60"
-                    />
-                    <button
-                      type="submit"
-                      className="px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-xl text-xs font-mono uppercase font-bold transition-all cursor-pointer shrink-0"
-                    >
-                      Invite Teammate
-                    </button>
-                  </form>
-
-                  {/* Team roster table */}
-                  <div className="space-y-2 pt-1">
-                    {teamMembers.map((member, idx) => (
-                      <div key={idx} className="flex items-center justify-between p-2.5 bg-slate-950/60 border border-slate-800/80 rounded-xl text-xs font-mono">
-                        <div className="flex items-center gap-2">
-                          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                          <span className="text-slate-200 font-medium">{member.email}</span>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 uppercase">
-                            {member.role}
-                          </span>
-                          <span className={`text-[10px] font-bold uppercase ${member.status === 'Active' ? 'text-emerald-400' : 'text-amber-400'}`}>
-                            {member.status}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Footer Controls */}

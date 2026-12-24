@@ -253,6 +253,86 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSkillInvite(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'inviteCode', 'issuedBy', 'assignedSeat',
+          'skillTierGranted', 'claimed', 'expiresInDays', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'inviteCode', 'issuedBy', 'intendedRecipient',
+          'assignedSeat', 'skillTierGranted', 'claimed', 'claimedByCallsign',
+          'claimedAt', 'expiresInDays', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.inviteCode is string && data.inviteCode.size() > 0 && data.inviteCode.size() <= 64
+        && data.issuedBy is string && data.issuedBy.size() > 0 && data.issuedBy.size() <= 100
+        && (!('intendedRecipient' in data) || (data.intendedRecipient is string && data.intendedRecipient.size() <= 120))
+        && data.assignedSeat is string && data.assignedSeat.size() > 0 && data.assignedSeat.size() <= 120
+        && data.skillTierGranted in ['recruit', 'pro', 'syndicate']
+        && data.claimed is bool
+        && (!('claimedByCallsign' in data) || (data.claimedByCallsign is string && data.claimedByCallsign.size() <= 100))
+        && (!('claimedAt' in data) || (data.claimedAt is string && data.claimedAt.size() <= 64))
+        && data.expiresInDays is int && data.expiresInDays >= 1 && data.expiresInDays <= 365
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPilotDossier(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'callsign', 'realHandle', 'rank', 'primaryDiscipline',
+          'syncLatencyMs', 'neuralAccuracy', 'squadRole', 'clearanceLevel',
+          'claimedAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'callsign', 'realHandle', 'rank', 'primaryDiscipline',
+          'syncLatencyMs', 'neuralAccuracy', 'squadRole', 'clearanceLevel',
+          'claimedAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.callsign is string && data.callsign.size() > 0 && data.callsign.size() <= 100
+        && data.realHandle is string && data.realHandle.size() <= 100
+        && data.rank is string && data.rank.size() <= 100
+        && data.primaryDiscipline is string && data.primaryDiscipline.size() <= 100
+        && data.syncLatencyMs is int && data.syncLatencyMs >= 0 && data.syncLatencyMs <= 2000
+        && (data.neuralAccuracy is int || data.neuralAccuracy is float) && data.neuralAccuracy >= 0 && data.neuralAccuracy <= 100
+        && data.squadRole in ['Apex Frag', 'Initiator', 'Support Anchor', 'Tactical Lead']
+        && data.clearanceLevel in ['Recruit', 'Pro Athlete', 'Syndicate Pilot']
+        && data.claimedAt is string && data.claimedAt.size() <= 64
+        && data.status in ['Active Mission', 'Standby', 'Reviewing VOD']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrossPostJob(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'sourceStream', 'clipTitle', 'rawTimestamp',
+          'durationSeconds', 'eklipseAspectRatio', 'targets', 'hashtags',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'sourceStream', 'clipTitle', 'rawTimestamp',
+          'durationSeconds', 'eklipseAspectRatio', 'targets', 'hashtags',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.sourceStream is string && data.sourceStream.size() > 0 && data.sourceStream.size() <= 100
+        && data.clipTitle is string && data.clipTitle.size() > 0 && data.clipTitle.size() <= 200
+        && data.rawTimestamp is string && data.rawTimestamp.size() > 0 && data.rawTimestamp.size() <= 32
+        && data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 3600
+        && data.eklipseAspectRatio is string && data.eklipseAspectRatio.size() > 0 && data.eklipseAspectRatio.size() <= 32
+        && data.targets is map && data.targets.size() <= 6
+        && data.targets.keys().hasOnly([
+          'instagramReels', 'facebookReels', 'threads', 'youtubeShorts', 'xPlatform', 'psnNetwork'
+        ])
+        && data.hashtags is list && data.hashtags.size() <= 15
+        && (data.hashtags.size() == 0 || (data.hashtags[0] is string && data.hashtags[0].size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Secure Path Match Definitions
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -520,6 +600,84 @@ service cloud.firestore {
           'watchedLogins', 'discordRoleId', 'chronicleDriveFolderId', 'vesselsCount', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+    }
+
+    match /skillInvites/{inviteId} {
+      allow get: if isSignedIn() && isValidId(inviteId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidSkillInvite(incoming())
+        && incoming().id == inviteId
+        && incoming().userId == request.auth.uid
+        && incoming().claimed == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidSkillInvite(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().claimed == false
+        && incoming().claimed == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['claimed', 'claimedByCallsign', 'claimedAt', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(inviteId)
+        && existing().userId == request.auth.uid;
+    }
+
+    match /pilotDossiers/{dossierId} {
+      allow get: if isSignedIn() && isValidId(dossierId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(dossierId)
+        && isValidPilotDossier(incoming())
+        && incoming().id == dossierId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(dossierId)
+        && isValidPilotDossier(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'callsign', 'rank', 'primaryDiscipline', 'squadRole', 'clearanceLevel', 'status', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(dossierId)
+        && existing().userId == request.auth.uid;
+    }
+
+    match /crossPostJobs/{jobId} {
+      allow get: if isSignedIn() && isValidId(jobId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(jobId)
+        && isValidCrossPostJob(incoming())
+        && incoming().id == jobId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(jobId)
+        && isValidCrossPostJob(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['targets', 'hashtags', 'clipTitle', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(jobId)
+        && existing().userId == request.auth.uid;
     }
   }
 }

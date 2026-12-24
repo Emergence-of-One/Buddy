@@ -4,6 +4,8 @@ import {
   Lightbulb, ChevronRight, X
 } from 'lucide-react';
 import { GuideItem, CoachTipItem } from '../types';
+import { collection, doc, query, where, orderBy, limit, onSnapshot, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
 
 export const GuidesTab: React.FC = () => {
   const [guides, setGuides] = useState<GuideItem[]>([]);
@@ -20,15 +22,63 @@ export const GuidesTab: React.FC = () => {
   const [stepsList, setStepsList] = useState<string[]>([]);
 
   useEffect(() => {
-    fetch('/api/guides')
-      .then(res => res.json())
-      .then(data => setGuides(data))
-      .catch(err => console.error("Failed to load guides", err));
-
     fetch('/api/tips')
       .then(res => res.json())
       .then(data => setTips(data))
       .catch(err => console.error("Failed to load tips", err));
+
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser) {
+      const q = query(
+        collection(db, 'guides'),
+        where('userId', '==', currentUser.uid),
+        orderBy('updatedAt', 'desc'),
+        limit(50)
+      );
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const docs: GuideItem[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              title: data.title || '',
+              game: data.game || '',
+              category: data.category || 'Macro Strategy',
+              author: data.author || 'Pilot',
+              verified: Boolean(data.verified),
+              upvotes: typeof data.upvotes === 'number' ? data.upvotes : 0,
+              content: data.content || '',
+              keySteps: Array.isArray(data.keySteps) ? data.keySteps : [],
+              tags: Array.isArray(data.tags) ? data.tags : [],
+              recommendedTier: data.recommendedTier || 'recruit',
+              updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate().toISOString().split('T')[0] : String(data.updatedAt || ''),
+            } as GuideItem;
+          });
+          if (docs.length > 0) {
+            setGuides(docs);
+          } else {
+            fetch('/api/guides')
+              .then(res => res.json())
+              .then(data => setGuides(data))
+              .catch(err => console.error("Failed to load guides", err));
+          }
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'guides');
+          } catch (loggedErr) {
+            console.warn('Guides Firestore listener warning:', loggedErr);
+          }
+        }
+      );
+      return () => unsub();
+    }
+
+    fetch('/api/guides')
+      .then(res => res.json())
+      .then(data => setGuides(data))
+      .catch(err => console.error("Failed to load guides", err));
   }, []);
 
   const filteredGuides = guides.filter(g => {
@@ -39,9 +89,27 @@ export const GuidesTab: React.FC = () => {
     return matchesSearch && matchesGame;
   });
 
-  const handleUpvote = (id: string, e: React.MouseEvent) => {
+  const handleUpvote = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setGuides(prev => prev.map(g => g.id === id ? { ...g, upvotes: g.upvotes + 1 } : g));
+    const target = guides.find(g => g.id === id);
+    const nextUpvotes = Math.min(1000000, (target?.upvotes || 0) + 1);
+    setGuides(prev => prev.map(g => g.id === id ? { ...g, upvotes: nextUpvotes } : g));
+
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser && id.startsWith('gd_')) {
+      try {
+        await updateDoc(doc(db, 'guides', id), {
+          upvotes: nextUpvotes,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `guides/${id}`);
+        } catch (loggedErr) {
+          console.warn('Guide upvote sync warning:', loggedErr);
+        }
+      }
+    }
   };
 
   const handleAddStep = () => {
@@ -55,17 +123,59 @@ export const GuidesTab: React.FC = () => {
     e.preventDefault();
     if (!newTitle.trim()) return;
 
+    const safeTitle = newTitle.trim().slice(0, 200);
+    const safeGame = newGame.trim().slice(0, 100) || 'Marvel Rivals';
+    const validCategories = ['Macro Strategy', 'Mechanics & Aim', 'Economic Exploit', 'Team-Up Synergy'];
+    const safeCategory = validCategories.includes(newCategory) ? newCategory : 'Macro Strategy';
+    const safeContent = newContent.trim().slice(0, 4000);
+    const safeSteps = (stepsList.length > 0 ? stepsList : ["Calibrate telemetry baseline"]).slice(0, 20).map(s => s.slice(0, 500));
+    const safeTags = [safeGame.split(" ")[0] || "Meta", "Meta", "Buddy"].slice(0, 10).map(t => t.slice(0, 40));
+
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser) {
+      const guideId = 'gd_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+      try {
+        await setDoc(doc(db, 'guides', guideId), {
+          id: guideId,
+          userId: currentUser.uid,
+          title: safeTitle,
+          game: safeGame,
+          category: safeCategory,
+          author: (currentUser.displayName || 'Pilot').slice(0, 100),
+          verified: false,
+          upvotes: 0,
+          content: safeContent,
+          keySteps: safeSteps,
+          tags: safeTags,
+          recommendedTier: 'recruit',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setIsModalOpen(false);
+        setNewTitle("");
+        setNewContent("");
+        setStepsList([]);
+        return;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, `guides/${guideId}`);
+        } catch (loggedErr) {
+          console.error('Failed to save guide to Firestore:', loggedErr);
+        }
+      }
+    }
+
     try {
       const res = await fetch('/api/guides', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: newTitle,
-          game: newGame,
-          category: newCategory,
-          content: newContent,
-          keySteps: stepsList.length > 0 ? stepsList : ["Calibrate telemetry baseline"],
-          tags: [newGame.split(" ")[0], "Meta", "Sensei"]
+          title: safeTitle,
+          game: safeGame,
+          category: safeCategory,
+          content: safeContent,
+          keySteps: safeSteps,
+          tags: safeTags
         })
       });
       const created = await res.json();

@@ -26,6 +26,7 @@ import {
   serverTimestamp
 } from 'firebase/firestore';
 import { setCachedDriveToken, DRIVE_SCOPES } from '../lib/googleDrive';
+import { YOUTUBE_SCOPES } from '../lib/youtube';
 import { AppUser } from '../types';
 import { 
   BrainCircuit, 
@@ -299,7 +300,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
     provider.setCustomParameters({
       prompt: 'select_account'
     });
-    DRIVE_SCOPES.forEach(scope => provider.addScope(scope));
+    Array.from(new Set([...DRIVE_SCOPES, ...YOUTUBE_SCOPES])).forEach(scope => provider.addScope(scope));
 
     try {
       const userCredential = await signInWithPopup(auth, provider);

@@ -279,7 +279,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     const totalNeuralCreditsConsumed = clientList.reduce((acc, c) => acc + (c.neuralCreditsUsed || 0), 0);
     const churnRiskCount = clientList.filter(c => c.churnRisk === 'high' || c.status === 'at_risk').length;
     const bottleneckCount = clientList.filter(c => !c.hardwareStatus?.fpsTargetMet || c.status === 'bottlenecked').length;
-    const mrrContribution = Number((syndicateCount * 29.99 + proCount * 9.99).toFixed(2));
+    const mrrContribution = 0;
 
     setSummary({
       totalClients,
@@ -325,7 +325,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
         clientBaseHealth: `${totalClients} Real Enrolled Athlete${totalClients === 1 ? '' : 's'} Active (${avgSyncEfficiency}% Avg Sync Efficiency)`,
         strengths: [
           `${activeCoached} of ${totalClients} enrolled athletes maintaining active telemetry sync.`,
-          `Tier distribution: ${syndicateCount} Syndicate, ${proCount} Pro, ${recruitCount} Recruit ($${mrrContribution.toFixed(2)} MRR).`,
+          `Rank distribution: ${syndicateCount} Syndicate, ${proCount} Pro, ${recruitCount} Recruit.`,
           `${totalNeuralCreditsConsumed.toLocaleString()} total neural credits consumed across live sessions.`
         ],
         vulnerabilities: [
@@ -1330,7 +1330,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
       "Name",
       "Email",
       "Game Discipline",
-      "Subscription Tier",
+      "Pilot Rank",
       "Status",
       "Sync Efficiency (%)",
       "Input Reaction Latency (ms)",
@@ -1540,7 +1540,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
                 )}
               </h2>
               <p className="text-xs font-mono text-slate-400 mt-0.5">
-                Telemetry diagnostic and cohort assessment across all enrolled athletes, teams, and subscription passes.
+                Telemetry diagnostic and cohort assessment across all enrolled athletes, squads, and pilot ranks.
               </p>
             </div>
           </div>
@@ -1771,11 +1771,11 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
           <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between">
             <span className="text-[9px] font-mono uppercase text-slate-400 tracking-wider flex items-center gap-1">
               <TrendingUp size={12} className="text-cyan-400" />
-              <span>MRR Contribution</span>
+              <span>Pro &amp; Syndicate</span>
             </span>
             <div className="mt-2 flex items-baseline justify-between">
-              <span className="text-2xl font-black font-mono text-white">${summary.mrrContribution}</span>
-              <span className="text-[10px] font-mono text-cyan-400">{summary.tierBreakdown.pro + summary.tierBreakdown.syndicate} Paid</span>
+              <span className="text-2xl font-black font-mono text-white tabular-nums">{summary.tierBreakdown.pro + summary.tierBreakdown.syndicate}</span>
+              <span className="text-[10px] font-mono text-cyan-400">{summary.tierBreakdown.recruit} Recruit</span>
             </div>
           </div>
 
@@ -3221,15 +3221,15 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Subscription Pass</label>
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Pilot Rank</label>
                     <select
                       value={newTier}
                       onChange={(e) => setNewTier(e.target.value as UserSubscriptionTier)}
                       className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500/50"
                     >
-                      <option value="recruit">Recruit (Free)</option>
-                      <option value="pro">Sensei Pro ($9.99/mo)</option>
-                      <option value="syndicate">Esports Syndicate ($29.99/mo)</option>
+                      <option value="recruit">Recruit</option>
+                      <option value="pro">Pro</option>
+                      <option value="syndicate">Syndicate</option>
                     </select>
                   </div>
                 </div>

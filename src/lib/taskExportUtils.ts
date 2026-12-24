@@ -2,6 +2,9 @@ import {
   TrainingTask,
   ClinicMarker,
   Entity,
+  AnomalyItem,
+  Tab,
+  UserSubscriptionTier,
   ExportFrequency,
   ExportDatasetScope,
   AutomatedDriveExportConfig,
@@ -246,7 +249,7 @@ export const generateTasksCSVContent = (
         escapeCsv(t.game),
         escapeCsv(t.priority),
         escapeCsv(t.progress),
-        escapeCsv(t.timeSpent ? (t.timeSpent / 3600).toFixed(2) : '0.00'),
+        escapeCsv(t.timeSpent ? (t.timeSpent / 60).toFixed(2) : '0.00'),
         ...(includeSyncEfficiency ? [escapeCsv(eff.percent), escapeCsv(eff.label)] : []),
         escapeCsv(status),
         escapeCsv(exportTimestamp)
@@ -284,7 +287,7 @@ export const generateTasksCSVContent = (
       escapeCsv(`${t.progress}%`),
       ...(includeSyncEfficiency ? [escapeCsv(`${eff.percent}% (${eff.label})`)] : []),
       escapeCsv(status),
-      escapeCsv(`Time spent: ${t.timeSpent ? (t.timeSpent / 3600).toFixed(2) : '0.00'} hrs`),
+      escapeCsv(`Time spent: ${t.timeSpent ? (t.timeSpent / 60).toFixed(2) : '0.00'} hrs (${Math.round(t.timeSpent || 0)} min)`),
       escapeCsv(exportTimestamp)
     ].join(","));
   });
@@ -538,4 +541,291 @@ export const executeTelemetryJsonDriveBackup = async (
     };
   }
 };
+
+export interface SessionMetricPoint {
+  time: string;
+  stability: number;
+  throughput: number;
+  latency: number;
+}
+
+export interface NeuralMatrixMetric {
+  label: string;
+  val: string;
+  change: string;
+  icon: string;
+}
+
+export interface SessionTelemetryExportInput {
+  sessionStartedAt: string;
+  exportedAt?: string;
+  activeTab: Tab;
+  pilot: {
+    displayName: string;
+    email: string | null;
+    tier: UserSubscriptionTier;
+    isAuthenticated: boolean;
+    isCloudSynced: boolean;
+  };
+  realClientCount: number;
+  neuralCredits: number;
+  senseiMetrics: SessionMetricPoint[];
+  neuralMatrix: NeuralMatrixMetric[];
+  tasks: TrainingTask[];
+  clinicMarkers: ClinicMarker[];
+  anomalies: AnomalyItem[];
+  entities: Entity[];
+}
+
+export interface SessionTelemetryExportResult {
+  fileName: string;
+  byteSize: number;
+  formattedSize: string;
+  jsonContent: string;
+}
+
+const roundTo = (value: number, decimals = 2): number => {
+  const factor = Math.pow(10, decimals);
+  return Math.round(value * factor) / factor;
+};
+
+export const generateSessionTelemetryJSON = (input: SessionTelemetryExportInput): string => {
+  const exportedAt = input.exportedAt || new Date().toISOString();
+  const startedMs = Date.parse(input.sessionStartedAt);
+  const exportedMs = Date.parse(exportedAt);
+  const durationSeconds = Number.isFinite(startedMs) && Number.isFinite(exportedMs)
+    ? Math.max(0, Math.round((exportedMs - startedMs) / 1000))
+    : 0;
+
+  const samples = input.senseiMetrics;
+  const sampleCount = samples.length;
+  const avgStability = sampleCount > 0
+    ? roundTo(samples.reduce((sum, s) => sum + s.stability, 0) / sampleCount)
+    : 0;
+  const avgThroughput = sampleCount > 0
+    ? roundTo(samples.reduce((sum, s) => sum + s.throughput, 0) / sampleCount)
+    : 0;
+  const avgLatency = sampleCount > 0
+    ? roundTo(samples.reduce((sum, s) => sum + s.latency, 0) / sampleCount)
+    : 0;
+  const peakThroughput = sampleCount > 0
+    ? roundTo(Math.max(...samples.map(s => s.throughput)))
+    : 0;
+  const minLatency = sampleCount > 0
+    ? roundTo(Math.min(...samples.map(s => s.latency)))
+    : 0;
+
+  const tasksCount = input.tasks.length;
+  const activeTasksCount = input.tasks.filter(t => t.progress < 100).length;
+  const completedTasksCount = tasksCount - activeTasksCount;
+  const totalTaskTimeSpent = input.tasks.reduce((sum, t) => sum + (t.timeSpent || 0), 0);
+  const avgTaskProgress = tasksCount > 0
+    ? roundTo(input.tasks.reduce((sum, t) => sum + t.progress, 0) / tasksCount, 1)
+    : 0;
+
+  const unresolvedAnomaliesCount = input.anomalies.filter(a => !a.resolved).length;
+
+  const payload = {
+    system: 'Buddy Sensei',
+    format: 'buddy_sensei_session_telemetry_v1',
+    exportedAt,
+    session: {
+      startedAt: input.sessionStartedAt,
+      durationSeconds,
+      activeTab: input.activeTab,
+      pilot: {
+        displayName: input.pilot.displayName,
+        email: input.pilot.email,
+        tier: input.pilot.tier,
+        mode: input.pilot.isCloudSynced ? 'cloud' : input.pilot.isAuthenticated ? 'local_sandbox' : 'public_preview',
+      },
+      realClientCount: input.realClientCount,
+      neuralCredits: input.neuralCredits,
+    },
+    summary: {
+      metricSamplesCount: sampleCount,
+      avgStability,
+      avgThroughput,
+      avgLatency,
+      peakThroughput,
+      minLatency,
+      tasksCount,
+      activeTasksCount,
+      completedTasksCount,
+      totalTaskTimeSpent,
+      avgTaskProgress,
+      clinicMarkersCount: input.clinicMarkers.length,
+      anomaliesCount: input.anomalies.length,
+      unresolvedAnomaliesCount,
+      metaEntitiesCount: input.entities.length,
+    },
+    metrics: {
+      timeSeries: samples,
+      neuralMatrix: input.neuralMatrix,
+    },
+    telemetry: {
+      trainingTasks: input.tasks,
+      clinicMarkers: input.clinicMarkers,
+      anomalies: input.anomalies,
+      metaEntities: input.entities,
+    },
+  };
+
+  return JSON.stringify(payload, null, 2);
+};
+
+export const downloadJsonFile = (fileName: string, jsonContent: string): number => {
+  const blob = new Blob([jsonContent], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  return blob.size;
+};
+
+export const exportSessionTelemetryToJson = (
+  input: SessionTelemetryExportInput
+): SessionTelemetryExportResult => {
+  const exportedAt = input.exportedAt || new Date().toISOString();
+  const safeTimestamp = exportedAt.replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `buddy_sensei_session_telemetry_${safeTimestamp}.json`;
+  const jsonContent = generateSessionTelemetryJSON({ ...input, exportedAt });
+  const byteSize = downloadJsonFile(fileName, jsonContent);
+  const formattedSize = byteSize >= 1024 ? `${(byteSize / 1024).toFixed(1)} KB` : `${byteSize} B`;
+
+  return { fileName, byteSize, formattedSize, jsonContent };
+};
+
+export const formatMinutesReadable = (totalMinutes: number): string => {
+  const mins = Math.max(0, Math.round(totalMinutes));
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+};
+
+export interface SessionSnapshot {
+  id: string;
+  recordedAt: string;
+  label: string;
+  avgThroughput: number;
+  avgStability: number;
+  avgLatency: number;
+  peakThroughput: number;
+  minLatency: number;
+  avgTaskProgress: number;
+  completedTasksCount: number;
+  tasksCount: number;
+  totalTaskTimeMinutes: number;
+  unresolvedAnomaliesCount: number;
+  anomaliesCount: number;
+}
+
+export const SESSION_SNAPSHOTS_KEY = 'buddy_sensei_session_snapshots_v1';
+const MAX_SESSION_SNAPSHOTS = 20;
+
+export const loadSessionSnapshots = (): SessionSnapshot[] => {
+  try {
+    const raw = localStorage.getItem(SESSION_SNAPSHOTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+export const saveSessionSnapshots = (snapshots: SessionSnapshot[]): void => {
+  try {
+    localStorage.setItem(
+      SESSION_SNAPSHOTS_KEY,
+      JSON.stringify(snapshots.slice(0, MAX_SESSION_SNAPSHOTS))
+    );
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export const buildSessionSnapshot = (input: {
+  label?: string;
+  senseiMetrics: SessionMetricPoint[];
+  tasks: TrainingTask[];
+  anomalies: AnomalyItem[];
+}): SessionSnapshot => {
+  const samples = input.senseiMetrics;
+  const count = samples.length;
+  const avgThroughput = count > 0 ? roundTo(samples.reduce((s, p) => s + p.throughput, 0) / count, 1) : 0;
+  const avgStability = count > 0 ? roundTo(samples.reduce((s, p) => s + p.stability, 0) / count, 1) : 0;
+  const avgLatency = count > 0 ? roundTo(samples.reduce((s, p) => s + p.latency, 0) / count, 2) : 0;
+  const peakThroughput = count > 0 ? roundTo(Math.max(...samples.map(p => p.throughput)), 1) : 0;
+  const minLatency = count > 0 ? roundTo(Math.min(...samples.map(p => p.latency)), 2) : 0;
+
+  const tasksCount = input.tasks.length;
+  const completedTasksCount = input.tasks.filter(t => t.progress >= 100).length;
+  const avgTaskProgress = tasksCount > 0 ? roundTo(input.tasks.reduce((s, t) => s + t.progress, 0) / tasksCount, 1) : 0;
+  const totalTaskTimeMinutes = roundTo(input.tasks.reduce((s, t) => s + (t.timeSpent || 0), 0), 1);
+
+  const anomaliesCount = input.anomalies.length;
+  const unresolvedAnomaliesCount = input.anomalies.filter(a => !a.resolved).length;
+  const now = new Date();
+
+  return {
+    id: `snap_${now.getTime()}`,
+    recordedAt: now.toISOString(),
+    label: input.label || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    avgThroughput,
+    avgStability,
+    avgLatency,
+    peakThroughput,
+    minLatency,
+    avgTaskProgress,
+    completedTasksCount,
+    tasksCount,
+    totalTaskTimeMinutes,
+    unresolvedAnomaliesCount,
+    anomaliesCount,
+  };
+};
+
+export const parseSessionTelemetryJSON = (rawJson: string): SessionSnapshot | null => {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const summary = parsed.summary;
+    if (!summary || typeof summary !== 'object') return null;
+
+    const exportedAt = typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString();
+    const dateLabel = (() => {
+      const d = new Date(exportedAt);
+      return Number.isFinite(d.getTime())
+        ? d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+        : 'Imported Session';
+    })();
+
+    return {
+      id: `imported_${Date.now()}`,
+      recordedAt: exportedAt,
+      label: `Imported (${dateLabel})`,
+      avgThroughput: Number(summary.avgThroughput) || 0,
+      avgStability: Number(summary.avgStability) || 0,
+      avgLatency: Number(summary.avgLatency) || 0,
+      peakThroughput: Number(summary.peakThroughput) || 0,
+      minLatency: Number(summary.minLatency) || 0,
+      avgTaskProgress: Number(summary.avgTaskProgress) || 0,
+      completedTasksCount: Number(summary.completedTasksCount) || 0,
+      tasksCount: Number(summary.tasksCount) || 0,
+      totalTaskTimeMinutes: Number(summary.totalTaskTimeSpent) || 0,
+      unresolvedAnomaliesCount: Number(summary.unresolvedAnomaliesCount) || 0,
+      anomaliesCount: Number(summary.anomaliesCount) || 0,
+    };
+  } catch {
+    return null;
+  }
+};
+
+
 

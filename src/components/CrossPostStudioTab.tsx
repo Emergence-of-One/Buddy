@@ -4,12 +4,15 @@ import {
   Waves, Volume2, Network
 } from 'lucide-react';
 import { CrossPostJob } from '../types';
+import { collection, doc, query, where, orderBy, limit, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
 
 interface CrossPostStudioTabProps {
   onOpenTwitch?: () => void;
+  onOpenYouTube?: () => void;
 }
 
-export const CrossPostStudioTab: React.FC<CrossPostStudioTabProps> = ({ onOpenTwitch }) => {
+export const CrossPostStudioTab: React.FC<CrossPostStudioTabProps> = ({ onOpenTwitch, onOpenYouTube }) => {
   const [queue, setQueue] = useState<CrossPostJob[]>([]);
   const [selectedJob, setSelectedJob] = useState<CrossPostJob | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -21,6 +24,62 @@ export const CrossPostStudioTab: React.FC<CrossPostStudioTabProps> = ({ onOpenTw
   const [isVisualizerPlaying, setIsVisualizerPlaying] = useState(true);
 
   useEffect(() => {
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser) {
+      const q = query(
+        collection(db, 'crossPostJobs'),
+        where('userId', '==', currentUser.uid),
+        orderBy('updatedAt', 'desc'),
+        limit(50)
+      );
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const rows: CrossPostJob[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              sourceStream: 'Twitch xcentricg',
+              clipTitle: data.clipTitle || 'Untitled Clip',
+              rawTimestamp: data.rawTimestamp || '00:00',
+              durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 30,
+              eklipseAspectRatio: '9:16 Vertical',
+              targets: data.targets || {
+                instagramReels: 'Queued',
+                facebookReels: 'Queued',
+                threads: 'Queued',
+                youtubeShorts: 'Queued',
+                xPlatform: 'Queued',
+                psnNetwork: 'Pending',
+              },
+              hashtags: Array.isArray(data.hashtags) ? data.hashtags : [],
+              createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : new Date().toISOString(),
+            };
+          });
+          if (rows.length > 0) {
+            setQueue(rows);
+            setSelectedJob(prev => rows.find(r => r.id === prev?.id) || rows[0]);
+          } else {
+            fetch('/api/crosspost/queue')
+              .then(res => res.json())
+              .then(data => {
+                setQueue(data);
+                if (data.length > 0) setSelectedJob(data[0]);
+              })
+              .catch(err => console.error("Failed to load cross-post queue", err));
+          }
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'crossPostJobs');
+          } catch (loggedErr) {
+            console.warn('Cross-Post Firestore listener warning:', loggedErr);
+          }
+        }
+      );
+      return () => unsub();
+    }
+
     fetch('/api/crosspost/queue')
       .then(res => res.json())
       .then(data => {
@@ -34,15 +93,57 @@ export const CrossPostStudioTab: React.FC<CrossPostStudioTabProps> = ({ onOpenTw
     e.preventDefault();
     setDispatching(true);
 
+    const safeTitle = (clipTitle.trim() || 'Untitled Highlight').slice(0, 200);
+    const safeTs = (rawTimestamp.trim() || '00:00').slice(0, 32);
+    const safeDuration = Math.min(3600, Math.max(1, Math.round(Number(duration) || 30)));
+    const hashtags = ["#MarvelRivals", "#XCentricGG", "#BuddySensei", "#Eklipse916"];
+
+    const currentUser = auth.currentUser;
+    if (isCloudUser(currentUser) && currentUser) {
+      const jobId = 'cp_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+      try {
+        await setDoc(doc(db, 'crossPostJobs', jobId), {
+          id: jobId,
+          userId: currentUser.uid,
+          sourceStream: 'Twitch xcentricg',
+          clipTitle: safeTitle,
+          rawTimestamp: safeTs,
+          durationSeconds: safeDuration,
+          eklipseAspectRatio: '9:16 Vertical',
+          targets: {
+            instagramReels: 'Queued',
+            facebookReels: 'Queued',
+            threads: 'Queued',
+            youtubeShorts: 'Queued',
+            xPlatform: 'Queued',
+            psnNetwork: 'Pending',
+          },
+          hashtags,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setIsModalOpen(false);
+        setClipTitle("");
+        setDispatching(false);
+        return;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, `crossPostJobs/${jobId}`);
+        } catch (loggedErr) {
+          console.error('Failed to persist cross-post job:', loggedErr);
+        }
+      }
+    }
+
     try {
       const res = await fetch('/api/crosspost/dispatch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          clipTitle,
-          sourceTimestamp: rawTimestamp,
-          durationSeconds: duration,
-          hashtags: ["#MarvelRivals", "#XCentricGG", "#BuddySensei", "#Eklipse916"]
+          clipTitle: safeTitle,
+          sourceTimestamp: safeTs,
+          durationSeconds: String(safeDuration),
+          hashtags
         })
       });
       const data = await res.json();
@@ -74,6 +175,16 @@ export const CrossPostStudioTab: React.FC<CrossPostStudioTabProps> = ({ onOpenTw
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenYouTube && (
+            <button
+              type="button"
+              onClick={onOpenYouTube}
+              className="px-3.5 py-2.5 rounded-xl border border-slate-700 hover:border-rose-500/60 text-slate-200 hover:text-white font-medium text-xs flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Film className="w-4 h-4 text-rose-400" />
+              Open YouTube Studio
+            </button>
+          )}
           {onOpenTwitch && (
             <button
               type="button"

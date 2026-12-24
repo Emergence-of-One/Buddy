@@ -515,6 +515,68 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "watchedLogins", "vesselsCount", "updatedAt"]
+    },
+    "SkillIssueInvite": {
+      "title": "Skill Issue Invite",
+      "description": "Single-use invite pass persisted in Firestore for claiming squad seats.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteCode": { "type": "string", "maxLength": 64 },
+        "issuedBy": { "type": "string", "maxLength": 100 },
+        "intendedRecipient": { "type": "string", "maxLength": 120 },
+        "assignedSeat": { "type": "string", "maxLength": 120 },
+        "skillTierGranted": { "type": "string", "enum": ["recruit", "pro", "syndicate"] },
+        "claimed": { "type": "boolean" },
+        "claimedByCallsign": { "type": "string", "maxLength": 100 },
+        "claimedAt": { "type": "string", "maxLength": 64 },
+        "expiresInDays": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "inviteCode", "issuedBy", "assignedSeat", "skillTierGranted", "claimed", "expiresInDays", "createdAt", "updatedAt"]
+    },
+    "PilotDossier": {
+      "title": "Pilot Dossier",
+      "description": "Squad pilot dossier record persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callsign": { "type": "string", "maxLength": 100 },
+        "realHandle": { "type": "string", "maxLength": 100 },
+        "rank": { "type": "string", "maxLength": 100 },
+        "primaryDiscipline": { "type": "string", "maxLength": 100 },
+        "syncLatencyMs": { "type": "integer" },
+        "neuralAccuracy": { "type": "number" },
+        "squadRole": { "type": "string", "enum": ["Apex Frag", "Initiator", "Support Anchor", "Tactical Lead"] },
+        "clearanceLevel": { "type": "string", "enum": ["Recruit", "Pro Athlete", "Syndicate Pilot"] },
+        "claimedAt": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Active Mission", "Standby", "Reviewing VOD"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "callsign", "realHandle", "rank", "primaryDiscipline", "syncLatencyMs", "neuralAccuracy", "squadRole", "clearanceLevel", "claimedAt", "status", "createdAt", "updatedAt"]
+    },
+    "CrossPostJob": {
+      "title": "Cross-Post Job",
+      "description": "Queued 9:16 VOD clip dispatch record persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceStream": { "type": "string", "maxLength": 100 },
+        "clipTitle": { "type": "string", "maxLength": 200 },
+        "rawTimestamp": { "type": "string", "maxLength": 32 },
+        "durationSeconds": { "type": "integer" },
+        "eklipseAspectRatio": { "type": "string", "maxLength": 32 },
+        "targets": { "type": "object", "description": "Bounded map of platform dispatch statuses (6 keys)." },
+        "hashtags": { "type": "array", "description": "Bounded list of up to 15 hashtags." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "sourceStream", "clipTitle", "rawTimestamp", "durationSeconds", "eklipseAspectRatio", "targets", "hashtags", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -553,6 +615,18 @@
     "/twitchConfigs/{userId}": {
       "schema": "TwitchConfig",
       "description": "Private user-scoped non-secret Twitch watch list and Chronicle export preferences."
+    },
+    "/skillInvites/{inviteId}": {
+      "schema": "SkillIssueInvite",
+      "description": "User-scoped Skill Issue invite passes."
+    },
+    "/pilotDossiers/{dossierId}": {
+      "schema": "PilotDossier",
+      "description": "User-scoped squad pilot dossiers."
+    },
+    "/crossPostJobs/{jobId}": {
+      "schema": "CrossPostJob",
+      "description": "User-scoped Cross-Post Studio 9:16 dispatch queue items."
     }
   }
 }
