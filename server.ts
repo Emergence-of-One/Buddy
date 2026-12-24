@@ -15,13 +15,18 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const rawPort = process.env.PORT ?? "3000";
+  const PORT = Number.parseInt(rawPort, 10);
+  if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+    throw new Error(`Invalid PORT "${rawPort}": expected an integer between 1 and 65535.`);
+  }
+  const HOST = process.env.HOST ?? "127.0.0.1";
 
   const explicitAllowedOrigins = new Set(
     [
       process.env.APP_URL,
-      "http://localhost:3000",
-      "http://127.0.0.1:3000",
+      `http://localhost:${PORT}`,
+      `http://127.0.0.1:${PORT}`,
     ].filter((origin): origin is string => Boolean(origin))
   );
 
@@ -54,12 +59,12 @@ async function startServer() {
   );
 
   // --- API Routes ---
-  console.log("[Aetherium] Initializing API routes...");
+  console.log("[Buddy Sensei] Initializing API routes...");
 
   // Health check
   app.get("/api/health", (req, res) => {
     console.log("GET /api/health");
-    res.json({ status: "healthy", timestamp: new Date().toISOString(), service: "Aetherium Sync Intelligence" });
+    res.json({ status: "healthy", timestamp: new Date().toISOString(), service: "Buddy Sensei" });
   });
 
   // Mock Entities Data (The Meta)
@@ -2286,7 +2291,7 @@ Register-ScheduledTask \`
   // --- Vite Middleware ---
 
   const isProd = process.env.NODE_ENV === "production";
-  console.log(`[Aetherium] Mode: ${isProd ? "production" : "development"}`);
+  console.log(`[Buddy Sensei] Mode: ${isProd ? "production" : "development"}`);
 
 
   if (!isProd) {
@@ -2303,12 +2308,12 @@ Register-ScheduledTask \`
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`[Aetherium] Server running on http://localhost:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`[Buddy Sensei] Server running on http://${HOST}:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error("Critical: Failed to start Aetherium server:", err);
+  console.error("Critical: Failed to start Buddy Sensei server:", err);
   process.exit(1);
 });
