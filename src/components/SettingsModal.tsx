@@ -735,11 +735,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <h4 className="text-xs font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
                       <ShieldCheck size={16} className="text-emerald-400" /> Account & Auth Provider
                     </h4>
-                    {user?.providerData?.some(p => p.providerId === 'google.com') && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-[10px] font-mono text-cyan-400 font-bold uppercase">
-                        Google Verified
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {user?.providerData?.some(p => p.providerId === 'google.com') && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-[10px] font-mono text-cyan-400 font-bold uppercase">
+                          Google Verified
+                        </span>
+                      )}
+                      {user?.providerData?.some(p => p.providerId === 'github.com') && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-600/70 text-[10px] font-mono text-slate-200 font-bold uppercase">
+                          GitHub Verified
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {user ? (
@@ -767,7 +774,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="flex justify-between border-b border-slate-800/80 pb-2">
                           <span className="text-slate-400">Auth Method:</span>
                           <span className="text-slate-200 uppercase font-semibold">
-                            {user.isAnonymous ? 'Guest / Demo' : user.providerData?.[0]?.providerId || 'Custom'}
+                            {user.isAnonymous
+                              ? 'Guest / Demo'
+                              : user.providerData?.length
+                                ? user.providerData
+                                    .map(p =>
+                                      p.providerId === 'github.com'
+                                        ? 'GitHub'
+                                        : p.providerId === 'google.com'
+                                          ? 'Google'
+                                          : p.providerId === 'password'
+                                            ? 'Email / Password'
+                                            : p.providerId
+                                    )
+                                    .join(', ')
+                                : 'Custom'}
                           </span>
                         </div>
                         <div className="flex justify-between border-b border-slate-800/80 pb-2">

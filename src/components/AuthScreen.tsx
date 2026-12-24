@@ -15,6 +15,7 @@ import {
   sendPasswordResetEmail,
   signInWithPopup, 
   GoogleAuthProvider,
+  GithubAuthProvider,
   updateProfile,
   signInAnonymously
 } from 'firebase/auth';
@@ -79,6 +80,21 @@ const GoogleIcon: React.FC<{ size?: number; className?: string }> = ({ size = 18
   </svg>
 );
 
+// Official GitHub Octocat Icon Component
+const GitHubIcon: React.FC<{ size?: number; className?: string }> = ({ size = 18, className = '' }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={`shrink-0 ${className}`}
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+  >
+    <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+  </svg>
+);
+
 interface AuthScreenProps {
   onAuthSuccess: () => void;
   onLocalAuthSuccess?: (user: AppUser) => void;
@@ -105,6 +121,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
   const [isOperationNotAllowed, setIsOperationNotAllowed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [githubLoading, setGithubLoading] = useState(false);
   const [guestLoading, setGuestLoading] = useState(false);
   const [showSecurityInfo, setShowSecurityInfo] = useState(false);
 
@@ -316,6 +333,54 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
     }
   };
 
+  const handleGitHubAuth = async () => {
+    setError(null);
+    setSuccessNotice(null);
+    setIsOperationNotAllowed(false);
+    setGithubLoading(true);
+
+    try {
+      await configureAuthPersistence(rememberMe);
+    } catch (e) {
+      console.warn("Persistence setup notice:", e);
+    }
+
+    const provider = new GithubAuthProvider();
+    provider.addScope('read:user');
+    provider.addScope('user:email');
+
+    try {
+      const userCredential = await signInWithPopup(auth, provider);
+      await handleBootstrapUserData(
+        userCredential.user.uid,
+        userCredential.user.email || '',
+        userCredential.user.displayName
+      );
+      onAuthSuccess();
+    } catch (err: unknown) {
+      console.error("GitHub Auth error:", err);
+      const firebaseError = err as { code?: string; message?: string };
+      if (firebaseError.code === 'auth/operation-not-allowed') {
+        setIsOperationNotAllowed(true);
+        setError('GitHub Sign-In provider is not enabled yet in your Firebase Project under Authentication > Sign-in method.');
+      } else if (firebaseError.code === 'auth/account-exists-with-different-credential') {
+        setError('An account already exists with this email using a different sign-in provider (such as Google or Email/Password). Please sign in with that method first.');
+      } else if (firebaseError.code === 'auth/popup-closed-by-user') {
+        setError('GitHub authentication popup was closed before completing verification.');
+      } else if (firebaseError.code === 'auth/popup-blocked') {
+        setError('Popup was blocked by your browser. Please allow popups for GitHub Authentication.');
+      } else if (firebaseError.code === 'auth/cancelled-popup-request') {
+        setError('Previous sign-in request cancelled. Please try again.');
+      } else if (firebaseError.code === 'auth/unauthorized-domain') {
+        setError('This domain is not authorized for GitHub Sign-In yet. Add it under Firebase Console > Authentication > Settings > Authorized domains.');
+      } else {
+        setError(firebaseError.message || 'GitHub Auth verification failed. Check your network connection.');
+      }
+    } finally {
+      setGithubLoading(false);
+    }
+  };
+
   const handleGuestDemoAuth = async () => {
     setError(null);
     setSuccessNotice(null);
@@ -388,7 +453,49 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
         // Setup initial user document in Firestore
         await handleBootstrapUserData(userCredential.user.uid, trimmedEmail, name.trim());
       } else {
-        await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        try {
+          await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        } catch (signInErr: unknown) {
+          const signInCode = (signInErr as { code?: string })?.code || '';
+
+          // Default to registration if no account exists.
+          // Handles both auth/user-not-found and auth/invalid-credential (Email Enumeration Protection).
+          if (signInCode === 'auth/user-not-found' || signInCode === 'auth/invalid-credential') {
+            const defaultCallSign = (name.trim() || trimmedEmail.split('@')[0] || 'Pilot').slice(0, 100);
+
+            if (password.length < 6) {
+              if (signInCode === 'auth/user-not-found') {
+                setAuthMode('register');
+                if (!name.trim()) setName(defaultCallSign);
+                setError('No account found for this email. Switched to Registration — please enter a passcode with at least 6 characters.');
+                return;
+              }
+              throw signInErr;
+            }
+
+            try {
+              const userCredential = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+              await updateProfile(userCredential.user, { displayName: defaultCallSign });
+              await handleBootstrapUserData(userCredential.user.uid, trimmedEmail, defaultCallSign);
+            } catch (registerErr: unknown) {
+              const registerCode = (registerErr as { code?: string })?.code || '';
+              if (registerCode === 'auth/email-already-in-use') {
+                // Account does exist — the password provided during sign-in was incorrect.
+                setError('Incorrect passcode or email terminal credentials. If forgotten, use "Forgot Passcode?" below.');
+                return;
+              }
+              if (registerCode === 'auth/weak-password') {
+                setAuthMode('register');
+                if (!name.trim()) setName(defaultCallSign);
+                setError('No account found for this email. Switched to Registration — please enter a stronger passcode (6+ characters).');
+                return;
+              }
+              throw registerErr;
+            }
+          } else {
+            throw signInErr;
+          }
+        }
       }
 
       // Secure storage handling: Store email address if rememberMe is enabled, but NEVER store the password!
@@ -580,13 +687,13 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
             </button>
           </div>
 
-          {/* One-Click Google Authentication & Instant Sandbox (Hidden in Reset view to focus user) */}
+          {/* One-Click Google & GitHub Authentication + Instant Sandbox (Hidden in Reset view to focus user) */}
           {authMode !== 'forgot_password' && (
             <div className="space-y-2.5 pt-0.5">
               <button
                 type="button"
                 onClick={handleGoogleAuth}
-                disabled={googleLoading || loading || guestLoading}
+                disabled={googleLoading || githubLoading || loading || guestLoading}
                 className="w-full bg-white hover:bg-slate-100 text-slate-900 font-sans font-semibold text-xs py-3 px-4 rounded-xl transition-all shadow-md flex items-center justify-center gap-2.5 cursor-pointer border border-slate-200 disabled:opacity-50 active:scale-[0.99]"
               >
                 {googleLoading ? (
@@ -604,8 +711,27 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
 
               <button
                 type="button"
+                onClick={handleGitHubAuth}
+                disabled={googleLoading || githubLoading || loading || guestLoading}
+                className="w-full bg-[#24292f] hover:bg-[#2f363d] text-white font-sans font-semibold text-xs py-3 px-4 rounded-xl transition-all shadow-md flex items-center justify-center gap-2.5 cursor-pointer border border-slate-700/80 hover:border-slate-500/80 disabled:opacity-50 active:scale-[0.99]"
+              >
+                {githubLoading ? (
+                  <>
+                    <RefreshCw size={16} className="animate-spin text-slate-200" />
+                    <span className="font-mono text-xs uppercase tracking-wider text-slate-200">Verifying GitHub Account...</span>
+                  </>
+                ) : (
+                  <>
+                    <GitHubIcon size={18} className="text-white" />
+                    <span className="font-medium">Continue with GitHub</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleGuestDemoAuth}
-                disabled={googleLoading || loading || guestLoading}
+                disabled={googleLoading || githubLoading || loading || guestLoading}
                 className="w-full bg-slate-900/60 hover:bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800/80 hover:border-slate-700 font-mono text-[11px] uppercase tracking-wider py-2 px-3 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {guestLoading ? (
@@ -693,7 +819,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
               {/* Submit Button */}
               <button
                 type="submit"
-                disabled={loading || googleLoading || guestLoading}
+                disabled={loading || googleLoading || githubLoading || guestLoading}
                 className="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono font-bold text-xs uppercase tracking-widest py-3 px-4 rounded-xl transition-all shadow-md shadow-cyan-500/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 mt-1 active:scale-[0.99]"
               >
                 {loading ? (
@@ -709,7 +835,10 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
                 )}
               </button>
 
-              <div className="text-center pt-1">
+              <div className="text-center pt-1 space-y-1">
+                <p className="text-[10px] font-mono text-slate-500">
+                  No account yet? Sign In will automatically register your email.
+                </p>
                 <button
                   type="button"
                   onClick={() => {
@@ -719,7 +848,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
                   }}
                   className="text-[10px] font-mono text-slate-400 hover:text-cyan-400 transition-colors uppercase tracking-widest cursor-pointer"
                 >
-                  New Pilot? Establish Node Registration →
+                  Want to set a call sign first? Register →
                 </button>
               </div>
             </form>
@@ -851,7 +980,7 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
               {/* Submit Button */}
               <button
                 type="submit"
-                disabled={loading || googleLoading || guestLoading}
+                disabled={loading || googleLoading || githubLoading || guestLoading}
                 className="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono font-bold text-xs uppercase tracking-widest py-3 px-4 rounded-xl transition-all shadow-md shadow-cyan-500/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 mt-2 active:scale-[0.99]"
               >
                 {loading ? (
