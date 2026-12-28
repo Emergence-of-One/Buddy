@@ -253,11 +253,11 @@ export const AuthScreen = ({ onAuthSuccess, onLocalAuthSuccess, onClose }: AuthS
           batch.set(doc(db, 'tasks', task.id), task);
         });
 
-        // Seed initial clinic markers
+        // Seed initial clinic markers aligned with Clinic baseline defaults
         const initialMarkers = [
-          { id: `m1_${uidSuffix}`, type: "Precision Weave", timestamp: "04:22", confidence: 0.98, description: "Frame-perfect input synchronization detected.", userId: uid, createdAt: serverTimestamp() },
-          { id: `m2_${uidSuffix}`, type: "Gap Jump", timestamp: "12:15", confidence: 0.85, description: "Midtown right-side bypass executed successfully.", userId: uid, createdAt: serverTimestamp() },
-          { id: `m3_${uidSuffix}`, type: "Lore Extraction", timestamp: "01:05", confidence: 1.0, description: "Hidden text fragment decoded successfully.", userId: uid, createdAt: serverTimestamp() }
+          { id: `m1_${uidSuffix}`, type: "Midtown Hexakill", timestamp: "04:22", confidence: 0.98, description: "Midtown right-side high-ground 45° flank by Psylocke/Thor. Gamma Overdrive timing synchronization.", category: "crosshair", userId: uid, createdAt: serverTimestamp() },
+          { id: `m2_${uidSuffix}`, type: "Gap Jump", timestamp: "12:15", confidence: 0.85, description: "Midtown central choke bypass executed successfully.", category: "positioning", userId: uid, createdAt: serverTimestamp() },
+          { id: `m3_${uidSuffix}`, type: "Lore Extraction", timestamp: "01:05", confidence: 1.0, description: "Hidden text fragment decoded successfully.", category: "comms", userId: uid, createdAt: serverTimestamp() }
         ];
         initialMarkers.forEach(marker => {
           batch.set(doc(db, 'clinicMarkers', marker.id), marker);

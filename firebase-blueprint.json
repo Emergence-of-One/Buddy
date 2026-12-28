@@ -107,6 +107,10 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Optional linked TrainingGoal document ID for bidirectional goal-task tracking."
         },
+        "subTasks": {
+          "type": "array",
+          "description": "Bounded checklist of granular milestone sub-tasks (max 30 items, each with id, title <= 160 chars, completed bool)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -213,6 +217,16 @@
           "type": "string",
           "maxLength": 1000,
           "description": "Detailed telemetry narrative."
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional creator label for the marker (e.g. Buddy Sensei AI, Pilot Manual Mark)."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["cooldown", "crosshair", "positioning", "comms", "audio_sync"],
+          "description": "Optional telemetry category classification."
         },
         "createdAt": {
           "type": "string",

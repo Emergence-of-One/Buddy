@@ -340,6 +340,8 @@ body[data-theme="light"] button.bg-emerald-600,
 body[data-theme="light"] button.bg-red-600,
 body[data-theme="light"] button.bg-red-500,
 body[data-theme="light"] .bg-red-500.text-white,
+body[data-theme="light"] .bg-rose-500.text-white,
+body[data-theme="light"] .bg-rose-600.text-white,
 body[data-theme="light"] button[class*="from-cyan-500"],
 body[data-theme="light"] button[class*="from-emerald-600"],
 body[data-theme="light"] button[class*="bg-cyan-500"] {

@@ -541,12 +541,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeTab === 'notifications' && (
               <div className="space-y-6">
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between p-4 bg-slate-900/40 border border-slate-800 rounded-2xl">
-                    <div>
+                  <div className="flex items-center justify-between gap-4 p-4 bg-slate-900/40 border border-slate-800 rounded-2xl">
+                    <div className="min-w-0">
                       <h4 className="text-xs font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
-                        <Bell size={14} className="text-cyan-400" /> System Telemetry Alerts
+                        <Bell size={14} className="text-cyan-400 shrink-0" /> System Telemetry Alerts
                       </h4>
-                      <p className="text-[10px] text-slate-400">Receive live alerts when network latency spikes or fiber throughput shifts.</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">Receive live alerts when network latency spikes or fiber throughput shifts.</p>
                     </div>
                     <button
                       type="button"
@@ -554,7 +554,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-checked={localSettings.systemAlerts}
                       aria-label="Toggle system telemetry alerts"
                       onClick={() => handleChange('systemAlerts', !localSettings.systemAlerts)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
+                      className={`w-12 h-6 shrink-0 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.systemAlerts ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -566,12 +566,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between p-4 bg-slate-900/40 border border-slate-800 rounded-2xl">
-                    <div>
+                  <div className="flex items-center justify-between gap-4 p-4 bg-slate-900/40 border border-slate-800 rounded-2xl">
+                    <div className="min-w-0">
                       <h4 className="text-xs font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
-                        <Sparkles size={14} className="text-violet-400" /> Task Sync & Completion
+                        <Sparkles size={14} className="text-violet-400 shrink-0" /> Task Sync & Completion
                       </h4>
-                      <p className="text-[10px] text-slate-400">Notifies when locker room training tasks hit 100% force sync.</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">Notifies when locker room training tasks hit 100% force sync.</p>
                     </div>
                     <button
                       type="button"
@@ -579,7 +579,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-checked={localSettings.taskNotifications}
                       aria-label="Toggle task sync notifications"
                       onClick={() => handleChange('taskNotifications', !localSettings.taskNotifications)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
+                      className={`w-12 h-6 shrink-0 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.taskNotifications ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -591,12 +591,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between p-4 bg-slate-900/40 border border-slate-800 rounded-2xl">
-                    <div>
+                  <div className="flex items-center justify-between gap-4 p-4 bg-slate-900/40 border border-slate-800 rounded-2xl">
+                    <div className="min-w-0">
                       <h4 className="text-xs font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
-                        <BellOff size={14} className="text-amber-400" /> Threat & Anomaly Warnings
+                        <BellOff size={14} className="text-amber-400 shrink-0" /> Threat & Anomaly Warnings
                       </h4>
-                      <p className="text-[10px] text-slate-400">High-priority alerts when sub-layer anomalies are flagged in the matrix.</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">High-priority alerts when sub-layer anomalies are flagged in the matrix.</p>
                     </div>
                     <button
                       type="button"
@@ -604,7 +604,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-checked={localSettings.anomalyAlerts}
                       aria-label="Toggle threat and anomaly warnings"
                       onClick={() => handleChange('anomalyAlerts', !localSettings.anomalyAlerts)}
-                      className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
+                      className={`w-12 h-6 shrink-0 rounded-full transition-colors relative p-1 cursor-pointer ${
                         localSettings.anomalyAlerts ? 'bg-cyan-500' : 'bg-slate-800'
                       }`}
                     >
@@ -628,7 +628,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         key={freq}
                         type="button"
                         onClick={() => handleChange('digestFrequency', freq)}
-                        className={`px-3 py-2 rounded-xl text-[10px] font-mono uppercase border transition-all ${
+                        className={`min-h-[44px] sm:min-h-0 px-3 py-2 rounded-xl text-[10px] font-mono uppercase border transition-all cursor-pointer ${
                           localSettings.digestFrequency === freq
                             ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/50 font-bold'
                             : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:border-slate-700'

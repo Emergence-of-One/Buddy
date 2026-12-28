@@ -2,8 +2,10 @@ import React, { useReducer, useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Shield, Zap, Trophy, Link, Plus,
   Layers, X, Trash2, RefreshCw, AlertTriangle, Check,
-  Activity, Play, Pause, Clock
+  Activity, Play, Pause, Clock,
+  ChevronDown, ChevronRight, ListChecks, Lock, Pencil, ArrowUp, ArrowDown
 } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, Legend
@@ -24,7 +26,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
 import { calculateSyncEfficiency, formatMinutesReadable } from '../lib/taskExportUtils';
-import { TrainingGoal, TrainingTask, TrainingTaskWithGoal, TaskGoalLinkState, TaskGoalAction } from '../types';
+import { TrainingGoal, TrainingTask, TrainingTaskWithGoal, TaskSubTask, TaskGoalLinkState, TaskGoalAction } from '../types';
 
 interface TeamUpSynergy {
   name: string;
@@ -69,48 +71,74 @@ const INITIAL_TASKS: TrainingTaskWithGoal[] = [
     title: "Midtown Escort Kinetic Barrier Placement",
     priority: "High",
     game: "Marvel Rivals",
-    progress: 80,
+    progress: 67,
     timeSpent: 120,
-    goalId: "g_1"
+    goalId: "g_1",
+    subTasks: [
+      { id: "st_i1_1", title: "Review Midtown first-choke sightline timings", completed: true },
+      { id: "st_i1_2", title: "Hit 1,158+ average damage blocked in scrims", completed: true },
+      { id: "st_i1_3", title: "Track ultimates before deploying Kinetic Dome", completed: false },
+    ]
   },
   {
     id: "t_2",
     title: "Thor + Storm Lightning Relay Synchronization",
     priority: "High",
     game: "Marvel Rivals",
-    progress: 70,
+    progress: 50,
     timeSpent: 95,
-    goalId: "g_1"
+    goalId: "g_1",
+    subTasks: [
+      { id: "st_i2_1", title: "Sync verbal 3-2-1 countdown cue in comms", completed: true },
+      { id: "st_i2_2", title: "Execute 5 clean chained dives without stagger", completed: false },
+    ]
   },
   {
     id: "t_3",
     title: "Koenigsegg Differential Lock Calibration",
     priority: "Medium",
     game: "Forza Horizon",
-    progress: 95,
+    progress: 100,
     timeSpent: 160,
-    goalId: "g_2"
+    goalId: "g_2",
+    subTasks: [
+      { id: "st_i3_1", title: "Set rear differential lock to 78%", completed: true },
+      { id: "st_i3_2", title: "Verify 12,000 continuous skill chain", completed: true },
+    ]
   },
   {
     id: "t_4",
     title: "Skalitz Nettle Resistance Perk Farming",
     priority: "Low",
     game: "Kingdom Come: Deliverance",
-    progress: 35,
-    timeSpent: 45
+    progress: 33,
+    timeSpent: 45,
+    subTasks: [
+      { id: "st_i4_1", title: "Harvest initial 100 nettles along west road", completed: true },
+      { id: "st_i4_2", title: "Unlock Resistance (+2 Vitality) perk", completed: false },
+      { id: "st_i4_3", title: "Verify save-state stability checkpoint", completed: false },
+    ]
   },
   {
     id: "t_5",
     title: "Dishonored 2 Ghost Run Clean Hands Timing",
     priority: "Medium",
     game: "Dishonored 2",
-    progress: 60,
-    timeSpent: 80
+    progress: 50,
+    timeSpent: 80,
+    subTasks: [
+      { id: "st_i5_1", title: "Scout rooftop chandelier bypass route", completed: true },
+      { id: "st_i5_2", title: "Clear mission summary with zero detections", completed: false },
+    ]
   }
 ];
 
 function createGoalId(): string {
   return 'g_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+}
+
+function createSubTaskId(): string {
+  return 'st_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
 }
 
 type ExtendedTaskGoalAction =
@@ -241,6 +269,21 @@ function taskGoalReducer(state: TaskGoalLinkState, action: ExtendedTaskGoalActio
       };
     }
 
+    case 'UPDATE_TASK_SUBTASKS': {
+      return {
+        ...state,
+        tasks: state.tasks.map(t =>
+          t.id === action.taskId
+            ? {
+                ...t,
+                subTasks: action.subTasks,
+                ...(action.progress !== undefined ? { progress: action.progress } : {})
+              }
+            : t
+        )
+      };
+    }
+
     case 'UPDATE_TASK_TIME': {
       return {
         ...state,
@@ -272,6 +315,7 @@ interface LockerRoomTabProps {
   isCloudSynced?: boolean;
   onCreateTask?: (task: Omit<TrainingTask, 'id'>) => Promise<void>;
   onUpdateTaskProgress?: (taskId: string, progress: number) => Promise<void>;
+  onUpdateTaskSubTasks?: (taskId: string, subTasks: TaskSubTask[], nextProgress?: number) => Promise<void>;
   onUpdateTaskTime?: (taskId: string, timeSpentMinutes: number) => Promise<void>;
   onDeleteTask?: (taskId: string) => Promise<void>;
 }
@@ -280,6 +324,7 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
   externalTasks,
   isCloudSynced = false,
   onUpdateTaskProgress,
+  onUpdateTaskSubTasks,
   onUpdateTaskTime,
   onDeleteTask,
 }) => {
@@ -288,6 +333,13 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
     goals: INITIAL_GOALS,
     selectedTaskIds: []
   });
+
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(() => {
+    const initialList = externalTasks && externalTasks.length > 0 ? externalTasks : INITIAL_TASKS;
+    return initialList.length > 0 ? new Set([initialList[0].id]) : new Set();
+  });
+  const [newStepDrafts, setNewStepDrafts] = useState<Record<string, string>>({});
+  const [editingStep, setEditingStep] = useState<{ taskId: string; stepId: string; title: string } | null>(null);
 
   const cloudGoalIdsRef = useRef<Set<string>>(new Set());
 
@@ -764,6 +816,152 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
     setConfirmModalState({ isOpen: false, action: null, task: null });
   };
 
+  const toggleTaskExpanded = (taskId: string) => {
+    setExpandedTaskIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) {
+        next.delete(taskId);
+      } else {
+        next.add(taskId);
+      }
+      return next;
+    });
+  };
+
+  const allTasksExpanded = state.tasks.length > 0 && state.tasks.every((t) => expandedTaskIds.has(t.id));
+
+  const handleToggleExpandAll = () => {
+    if (allTasksExpanded) {
+      setExpandedTaskIds(new Set());
+    } else {
+      setExpandedTaskIds(new Set(state.tasks.map((t) => t.id)));
+    }
+  };
+
+  const commitSubTasks = async (
+    task: TrainingTaskWithGoal,
+    nextSubTasks: TaskSubTask[],
+    toastText?: string
+  ) => {
+    if (task.progress === 100) {
+      showToast('Completed task is sync-locked at 100%.');
+      return;
+    }
+
+    const bounded = nextSubTasks.slice(0, 30);
+    const nextProgress =
+      bounded.length > 0
+        ? Math.round((bounded.filter((st) => st.completed).length / bounded.length) * 100)
+        : task.progress;
+
+    dispatch({
+      type: 'UPDATE_TASK_SUBTASKS',
+      taskId: task.id,
+      subTasks: bounded,
+      progress: nextProgress,
+    });
+
+    if (onUpdateTaskSubTasks) {
+      await onUpdateTaskSubTasks(task.id, bounded, nextProgress);
+    } else if (isCloudSynced && isCloudUser(auth.currentUser) && !task.id.endsWith('_default')) {
+      try {
+        await updateDoc(doc(db, 'tasks', task.id), {
+          subTasks: bounded,
+          progress: nextProgress,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `tasks/${task.id}`);
+        } catch (loggedErr) {
+          console.error('Failed to persist sub-tasks:', loggedErr);
+        }
+      }
+    }
+
+    if (toastText) {
+      showToast(toastText);
+    }
+  };
+
+  const handleAddSubTask = async (task: TrainingTaskWithGoal) => {
+    const draft = (newStepDrafts[task.id] || '').trim().slice(0, 160);
+    if (!draft) return;
+    const current = task.subTasks || [];
+    if (current.length >= 30) {
+      showToast('Maximum of 30 milestone steps per task reached.');
+      return;
+    }
+    const nextSubTasks: TaskSubTask[] = [
+      ...current,
+      { id: createSubTaskId(), title: draft, completed: false },
+    ];
+    setNewStepDrafts((prev) => ({ ...prev, [task.id]: '' }));
+    setExpandedTaskIds((prev) => {
+      const next = new Set(prev);
+      next.add(task.id);
+      return next;
+    });
+    await commitSubTasks(task, nextSubTasks, `Added step to "${task.title}".`);
+  };
+
+  const handleToggleSubTask = async (task: TrainingTaskWithGoal, stepId: string) => {
+    const current = task.subTasks || [];
+    const nextSubTasks = current.map((st) =>
+      st.id === stepId ? { ...st, completed: !st.completed } : st
+    );
+    const completedCount = nextSubTasks.filter((st) => st.completed).length;
+    const isNowComplete = nextSubTasks.length > 0 && completedCount === nextSubTasks.length;
+    await commitSubTasks(
+      task,
+      nextSubTasks,
+      isNowComplete ? `All milestones complete for "${task.title}" (100% synced)!` : undefined
+    );
+  };
+
+  const handleDeleteSubTask = async (task: TrainingTaskWithGoal, stepId: string) => {
+    const current = task.subTasks || [];
+    const nextSubTasks = current.filter((st) => st.id !== stepId);
+    await commitSubTasks(task, nextSubTasks);
+  };
+
+  const handleMoveSubTask = async (
+    task: TrainingTaskWithGoal,
+    index: number,
+    direction: 'up' | 'down'
+  ) => {
+    const current = [...(task.subTasks || [])];
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= current.length) return;
+    [current[index], current[targetIndex]] = [current[targetIndex], current[index]];
+    await commitSubTasks(task, current);
+  };
+
+  const handleSaveStepEdit = async (task: TrainingTaskWithGoal) => {
+    if (!editingStep || editingStep.taskId !== task.id) return;
+    const trimmed = editingStep.title.trim().slice(0, 160);
+    if (!trimmed) {
+      setEditingStep(null);
+      return;
+    }
+    const nextSubTasks = (task.subTasks || []).map((st) =>
+      st.id === editingStep.stepId ? { ...st, title: trimmed } : st
+    );
+    setEditingStep(null);
+    await commitSubTasks(task, nextSubTasks);
+  };
+
+  const handleBulkToggleSubTasks = async (task: TrainingTaskWithGoal, completed: boolean) => {
+    const current = task.subTasks || [];
+    if (current.length === 0) return;
+    const nextSubTasks = current.map((st) => ({ ...st, completed }));
+    await commitSubTasks(
+      task,
+      nextSubTasks,
+      completed ? `Marked all steps complete for "${task.title}".` : `Reset checklist for "${task.title}".`
+    );
+  };
+
   // Long-press toolbar modal simulation
   const handleTouchStart = (item: TrainingTaskWithGoal | TrainingGoal) => {
     const timer = setTimeout(() => {
@@ -1150,18 +1348,37 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
 
         {/* Tasks Column */}
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <h3 className="text-base font-bold text-white font-mono flex items-center gap-2">
               <Layers className="w-4 h-4 text-purple-400" />
               Assigned Training Tasks ({state.tasks.length})
             </h3>
-            <span className="text-xs text-slate-400 font-mono">Task &#123;goalId&#125;</span>
+            <div className="flex items-center gap-2">
+              {state.tasks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleExpandAll}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[11px] font-mono text-slate-300 hover:text-cyan-300 transition-colors cursor-pointer"
+                >
+                  {allTasksExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  <span>{allTasksExpanded ? 'Collapse All' : 'Expand All'}</span>
+                </button>
+              )}
+              <span className="text-xs text-slate-400 font-mono hidden sm:inline">Task &#123;goalId&#125;</span>
+            </div>
           </div>
 
           <div className="space-y-3">
             {state.tasks.map((task) => {
               const isSelected = state.selectedTaskIds.includes(task.id);
               const parentGoal = state.goals.find(g => g.id === task.goalId);
+              const subTasks = task.subTasks || [];
+              const completedSteps = subTasks.filter(st => st.completed).length;
+              const stepPct = subTasks.length > 0 ? Math.round((completedSteps / subTasks.length) * 100) : 0;
+              const isExpanded = expandedTaskIds.has(task.id);
+              const isLocked = task.progress === 100;
+              const draftValue = newStepDrafts[task.id] || '';
+
               return (
                 <div
                   key={task.id}
@@ -1172,19 +1389,20 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
                       : 'border-slate-800 bg-slate-900/40 hover:bg-slate-900/70'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
+                  <div className="flex items-start sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <input
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => {}} // handled by div onClick
-                        className="rounded border-slate-700 bg-slate-950 text-cyan-500 cursor-pointer"
+                        aria-label={`Select task ${task.title} for goal linking`}
+                        className="rounded border-slate-700 bg-slate-950 text-cyan-500 cursor-pointer shrink-0"
                       />
-                      <span className="text-sm font-bold text-white font-mono">{task.title}</span>
+                      <span className="text-sm font-bold text-white font-mono truncate">{task.title}</span>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={`text-[10px] font-mono px-2 py-0.5 rounded whitespace-nowrap ${
                         task.priority === 'High' ? 'bg-red-950 text-red-400 border border-red-800/40' :
                         task.priority === 'Medium' ? 'bg-yellow-950 text-yellow-400 border border-yellow-800/40' :
                         'bg-slate-800 text-slate-300'
@@ -1261,7 +1479,7 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
                     type="range"
                     min="0"
                     max="100"
-                    disabled={task.progress === 100}
+                    disabled={isLocked}
                     value={task.progress}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => dispatch({
@@ -1281,9 +1499,259 @@ export const LockerRoomTab: React.FC<LockerRoomTabProps> = ({
                         onUpdateTaskProgress(task.id, val);
                       }
                     }}
-                    title={task.progress === 100 ? 'Task completed (sync-locked at 100%)' : 'Adjust task progress'}
+                    title={isLocked ? 'Task completed (sync-locked at 100%)' : 'Adjust task progress'}
                     className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed"
                   />
+
+                  {/* Collapsible Sub-Tasks & Milestone Step Checklist */}
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="rounded-xl border border-slate-800/80 bg-slate-950/60 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleTaskExpanded(task.id)}
+                      aria-expanded={isExpanded}
+                      aria-controls={`task-checklist-${task.id}`}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left hover:bg-slate-900/70 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {isExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <ListChecks className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="text-[11px] font-mono font-semibold text-slate-200 uppercase tracking-wider truncate">
+                          {subTasks.length > 0 ? 'Milestone Checklist' : 'Add Step Checklist'}
+                        </span>
+                        {isLocked && (
+                          <Lock className="w-3 h-3 text-emerald-400 shrink-0" aria-label="Sync-locked at 100%" />
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        {subTasks.length > 0 ? (
+                          <>
+                            <div className="hidden sm:block w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-200 ${
+                                  stepPct === 100 ? 'bg-emerald-400' : 'bg-cyan-400'
+                                }`}
+                                style={{ width: `${stepPct}%` }}
+                              />
+                            </div>
+                            <span className={`text-[11px] font-mono tabular-nums font-semibold ${
+                              stepPct === 100 ? 'text-emerald-400' : 'text-slate-300'
+                            }`}>
+                              {completedSteps}/{subTasks.length} steps
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-[10px] font-mono text-slate-500">0 steps</span>
+                        )}
+                      </div>
+                    </button>
+
+                    <AnimatePresence initial={false}>
+                      {isExpanded && (
+                        <motion.div
+                          id={`task-checklist-${task.id}`}
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: 'auto', opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="overflow-hidden border-t border-slate-800/70"
+                        >
+                          <div className="p-3 space-y-2.5">
+                            {subTasks.length === 0 ? (
+                              <p className="text-[11px] font-mono text-slate-500 italic px-1">
+                                Break this objective into concrete steps to track granular milestones.
+                              </p>
+                            ) : (
+                              <ul className="space-y-1.5">
+                                {subTasks.map((step, idx) => {
+                                  const isEditing = editingStep?.taskId === task.id && editingStep.stepId === step.id;
+                                  return (
+                                    <li
+                                      key={step.id}
+                                      className={`group/step flex items-center gap-2 px-2.5 py-2 rounded-lg border transition-colors ${
+                                        step.completed
+                                          ? 'bg-emerald-950/15 border-emerald-500/20'
+                                          : 'bg-slate-900/60 border-slate-800/80 hover:border-slate-700'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={step.completed}
+                                        disabled={isLocked}
+                                        onChange={() => { void handleToggleSubTask(task, step.id); }}
+                                        aria-label={`Mark "${step.title}" ${step.completed ? 'incomplete' : 'complete'}`}
+                                        className="rounded border-slate-700 bg-slate-950 text-cyan-500 accent-emerald-400 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 shrink-0"
+                                      />
+
+                                      {isEditing ? (
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          maxLength={160}
+                                          value={editingStep.title}
+                                          onChange={(e) =>
+                                            setEditingStep({ ...editingStep, title: e.target.value })
+                                          }
+                                          onBlur={() => { void handleSaveStepEdit(task); }}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              void handleSaveStepEdit(task);
+                                            } else if (e.key === 'Escape') {
+                                              setEditingStep(null);
+                                            }
+                                          }}
+                                          aria-label="Edit milestone step title"
+                                          className="flex-1 min-w-0 bg-slate-950 border border-cyan-500/50 rounded-md px-2 py-0.5 text-xs font-mono text-white focus:outline-none"
+                                        />
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={isLocked}
+                                          onDoubleClick={() =>
+                                            setEditingStep({ taskId: task.id, stepId: step.id, title: step.title })
+                                          }
+                                          onClick={() => { void handleToggleSubTask(task, step.id); }}
+                                          className={`flex-1 min-w-0 text-left text-xs font-mono leading-snug break-words cursor-pointer disabled:cursor-default ${
+                                            step.completed ? 'line-through text-slate-500' : 'text-slate-200'
+                                          }`}
+                                        >
+                                          {step.title}
+                                        </button>
+                                      )}
+
+                                      {!isLocked && !isEditing && (
+                                        <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover/step:opacity-100 sm:focus-within:opacity-100 transition-opacity shrink-0">
+                                          <button
+                                            type="button"
+                                            disabled={idx === 0}
+                                            onClick={() => { void handleMoveSubTask(task, idx, 'up'); }}
+                                            aria-label={`Move step ${idx + 1} up`}
+                                            className="p-1 text-slate-500 hover:text-cyan-400 disabled:opacity-30 cursor-pointer"
+                                            title="Move up"
+                                          >
+                                            <ArrowUp size={12} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={idx === subTasks.length - 1}
+                                            onClick={() => { void handleMoveSubTask(task, idx, 'down'); }}
+                                            aria-label={`Move step ${idx + 1} down`}
+                                            className="p-1 text-slate-500 hover:text-cyan-400 disabled:opacity-30 cursor-pointer"
+                                            title="Move down"
+                                          >
+                                            <ArrowDown size={12} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setEditingStep({ taskId: task.id, stepId: step.id, title: step.title })
+                                            }
+                                            aria-label={`Edit step "${step.title}"`}
+                                            className="p-1 text-slate-500 hover:text-cyan-400 cursor-pointer"
+                                            title="Rename step"
+                                          >
+                                            <Pencil size={12} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => { void handleDeleteSubTask(task, step.id); }}
+                                            aria-label={`Remove step "${step.title}"`}
+                                            className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                                            title="Remove step"
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+
+                            {/* Inline Add Sub-Task Input */}
+                            {!isLocked && (
+                              <div className="flex items-center gap-2 pt-1">
+                                <input
+                                  type="text"
+                                  maxLength={160}
+                                  value={draftValue}
+                                  onChange={(e) =>
+                                    setNewStepDrafts((prev) => ({ ...prev, [task.id]: e.target.value }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void handleAddSubTask(task);
+                                    }
+                                  }}
+                                  placeholder="Add milestone step..."
+                                  aria-label={`Add milestone step to ${task.title}`}
+                                  className="flex-1 min-w-0 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!draftValue.trim() || subTasks.length >= 30}
+                                  onClick={() => { void handleAddSubTask(task); }}
+                                  aria-label={`Confirm new step for ${task.title}`}
+                                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[11px] font-mono font-bold disabled:opacity-40 cursor-pointer transition-colors"
+                                >
+                                  <Plus size={12} />
+                                  <span>Add</span>
+                                </button>
+                              </div>
+                            )}
+
+                            {/* Checklist Footer Summary & Quick Actions */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/60 text-[10px] font-mono text-slate-400">
+                              <span className="tabular-nums">
+                                {isLocked ? (
+                                  <span className="text-emerald-400 inline-flex items-center gap-1">
+                                    <Lock size={10} /> Sync-locked at 100% ({completedSteps}/{subTasks.length} complete)
+                                  </span>
+                                ) : subTasks.length > 0 ? (
+                                  `${completedSteps}/${subTasks.length} milestones complete · ${stepPct}% synced`
+                                ) : (
+                                  `0/30 milestone steps`
+                                )}
+                              </span>
+
+                              {!isLocked && subTasks.length > 0 && (
+                                <div className="flex items-center gap-2">
+                                  {completedSteps < subTasks.length && (
+                                    <button
+                                      type="button"
+                                      onClick={() => { void handleBulkToggleSubTasks(task, true); }}
+                                      className="text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                                    >
+                                      Check all
+                                    </button>
+                                  )}
+                                  {completedSteps > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => { void handleBulkToggleSubTasks(task, false); }}
+                                      className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                                    >
+                                      Reset
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
 
                   {parentGoal ? (
                     <div className="text-[11px] font-mono text-cyan-400 flex items-center gap-1">

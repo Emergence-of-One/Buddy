@@ -75,6 +75,11 @@ import {
   buildChronicleMarkdown,
   triggerBrowserDownload,
 } from '../lib/xcgChronicle';
+import {
+  getCachedYouTubeToken,
+  fetchYouTubeVideoById,
+  updateYouTubeVideo,
+} from '../lib/youtube';
 
 type SubView = 'live' | 'pipeline' | 'chronicle' | 'discord' | 'worker';
 type WorkerTab = 'wrangler' | 'worker' | 'env' | 'powershell' | 'deploy';
@@ -156,6 +161,8 @@ export const TwitchIntegrationTab: React.FC<TwitchIntegrationTabProps> = ({ user
   const [lastCheckMessage, setLastCheckMessage] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [liveStreams, setLiveStreams] = useState<TwitchStreamInfo[]>([]);
+  const [promoCandidate, setPromoCandidate] = useState<ClipTelemetryRecord | null>(null);
+  const [promotingLive, setPromotingLive] = useState(false);
   const [twitchUsers, setTwitchUsers] = useState<TwitchUserInfo[]>([]);
   const [twitchClips, setTwitchClips] = useState<TwitchClipInfo[]>([]);
   const [showLiveEmbed, setShowLiveEmbed] = useState(false);
@@ -770,7 +777,7 @@ export const TwitchIntegrationTab: React.FC<TwitchIntegrationTabProps> = ({ user
       source_sha256: clipSha256.trim() || undefined,
       source_resolution: clipResolution.trim() || undefined,
       ffmpeg_9x16_converted: clipConverted9x16,
-      gemini_model: status?.geminiConfigured ? 'gemini-2.5-flash' : undefined,
+      gemini_model: status?.geminiConfigured ? 'gemini-3.5-flash-lite' : undefined,
       title: clipTitle.trim() || `${clipGame.trim() || 'Gaming'} Highlight #Shorts`,
       description: clipDescription.trim() || undefined,
       tags: tags.length > 0 ? tags : undefined,
@@ -839,8 +846,38 @@ export const TwitchIntegrationTab: React.FC<TwitchIntegrationTabProps> = ({ user
     setShowJsonlImport(false);
   };
 
-  // Promote an unlisted/private Short to public (mirrors promote_short.py)
-  const handlePromoteClip = async (rec: ClipTelemetryRecord) => {
+  // Promote an unlisted/private Short to public (mirrors promote_short.py + live YouTube API when connected)
+  const executePromoteClip = async (rec: ClipTelemetryRecord, syncLiveYouTube: boolean) => {
+    setPromotingLive(true);
+    let liveSyncNote = '';
+    const ytToken = getCachedYouTubeToken();
+    if (syncLiveYouTube && ytToken && /^[A-Za-z0-9_-]{11}$/.test(rec.youtube_video_id)) {
+      try {
+        const existing = await fetchYouTubeVideoById(ytToken, rec.youtube_video_id);
+        if (!existing) {
+          throw new Error(`Video ${rec.youtube_video_id} was not found on your YouTube channel.`);
+        }
+        await updateYouTubeVideo(ytToken, {
+          videoId: existing.id,
+          title: existing.title,
+          description: existing.description,
+          tags: existing.tags,
+          categoryId: existing.categoryId,
+          privacyStatus: 'public',
+        });
+        liveSyncNote = ' (published live on YouTube)';
+      } catch (err) {
+        setPromotingLive(false);
+        setPromoCandidate(null);
+        setPipelineFeedback({
+          kind: 'err',
+          text: `YouTube live publish failed: ${err instanceof Error ? err.message : 'Check YouTube connection.'}`,
+        });
+        notify(`YouTube publish failed for ${rec.youtube_video_id}.`);
+        return;
+      }
+    }
+
     const suffix =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID().slice(0, 8)
@@ -891,11 +928,22 @@ export const TwitchIntegrationTab: React.FC<TwitchIntegrationTabProps> = ({ user
         }
       }
     }
+    setPromotingLive(false);
+    setPromoCandidate(null);
     setPipelineFeedback({
       kind: 'ok',
-      text: `Promoted "${rec.title}" to public and logged promotion telemetry.`,
+      text: `Promoted "${rec.title}" to public${liveSyncNote} and logged promotion telemetry.`,
     });
-    notify(`Promoted ${rec.youtube_video_id} to public.`);
+    notify(`Promoted ${rec.youtube_video_id} to public${liveSyncNote}.`);
+  };
+
+  const handlePromoteClip = (rec: ClipTelemetryRecord) => {
+    const hasLiveYouTube = Boolean(getCachedYouTubeToken()) && /^[A-Za-z0-9_-]{11}$/.test(rec.youtube_video_id);
+    if (hasLiveYouTube) {
+      setPromoCandidate(rec);
+      return;
+    }
+    void executePromoteClip(rec, false);
   };
 
   const handleDeleteRecord = async (rec: ClipTelemetryRecord) => {
@@ -2570,6 +2618,55 @@ export const TwitchIntegrationTab: React.FC<TwitchIntegrationTabProps> = ({ user
           </a>
         </span>
       </div>
+
+      {/* Live YouTube Publish Confirmation Modal */}
+      {promoCandidate && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Live YouTube Publish"
+          className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl overflow-hidden">
+            <div className="p-5 space-y-3">
+              <h3 className="text-sm font-bold text-white">Publish Short publicly on YouTube?</h3>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Your YouTube account is connected. Would you like to switch{' '}
+                <strong className="text-white">"{promoCandidate.title}"</strong> (
+                <span className="font-mono">{promoCandidate.youtube_video_id}</span>) to{' '}
+                <strong className="text-emerald-400">Public</strong> live on YouTube, or only log the promotion in your Chronicle?
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-slate-800 bg-slate-900/40">
+              <button
+                type="button"
+                disabled={promotingLive}
+                onClick={() => setPromoCandidate(null)}
+                className="px-3.5 py-2 rounded-xl text-xs font-mono text-slate-400 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={promotingLive}
+                onClick={() => void executePromoteClip(promoCandidate, false)}
+                className="px-3.5 py-2 rounded-xl border border-slate-700 hover:bg-slate-800 text-xs font-mono text-slate-200 cursor-pointer"
+              >
+                Log Only
+              </button>
+              <button
+                type="button"
+                disabled={promotingLive}
+                onClick={() => void executePromoteClip(promoCandidate, true)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {promotingLive && <RefreshCw size={12} className="animate-spin" />}
+                <span>{promotingLive ? 'Publishing...' : 'Publish Live'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

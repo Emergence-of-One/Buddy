@@ -33,6 +33,7 @@ import {
   type DocumentData
 } from 'firebase/firestore';
 import { auth, db, isCloudUser, handleFirestoreError, OperationType } from '../lib/firebase';
+import { autoEnrollAuthorizedAccount } from '../lib/autoEnrollAthlete';
 import { 
   ClientAssessmentRecord, 
   ClientBaseSummary, 
@@ -151,6 +152,7 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
   const [newEmail, setNewEmail] = useState('');
   const [newGame, setNewGame] = useState('Marvel Rivals');
   const [newTier, setNewTier] = useState<UserSubscriptionTier>('pro');
+  const [isAutoEnrolling, setIsAutoEnrolling] = useState(false);
 
   // Edit Coach Note State
   const [editedAssessment, setEditedAssessment] = useState('');
@@ -1077,6 +1079,35 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
     }
   };
 
+  const handleAutoEnrollSelf = async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !isCloudUser(currentUser)) {
+      showToast('Sign in with a verified Google account to auto-enroll yourself.');
+      return;
+    }
+    setIsAutoEnrolling(true);
+    try {
+      const result = await autoEnrollAuthorizedAccount(currentUser, {
+        defaultGame: newGame || 'Marvel Rivals',
+      });
+      if (result.status === 'enrolled') {
+        showToast(
+          `Enrolled ${result.gamerTag || 'your account'} in ClientBase${
+            result.enrichedFromYouTube ? ' (linked with YouTube)' : ''
+          }!`
+        );
+      } else if (result.status === 'already_exists') {
+        showToast(
+          `${result.gamerTag || 'Your account'} is already enrolled in ClientBase.`
+        );
+      } else {
+        showToast('Could not auto-enroll right now. Verify your account and try again.');
+      }
+    } finally {
+      setIsAutoEnrolling(false);
+    }
+  };
+
   const handleEnrollClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newGamerTag.trim() || !newEmail.trim()) return;
@@ -1580,6 +1611,21 @@ export const ClientBaseTab: React.FC<ClientBaseTabProps> = ({
             <span className="hidden sm:inline uppercase">Sync Data</span>
           </button>
           
+          <button
+            type="button"
+            onClick={handleAutoEnrollSelf}
+            disabled={isAutoEnrolling}
+            className="px-3 py-2.5 rounded-xl bg-slate-900 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 font-bold text-xs font-mono uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+            title="Auto-enroll your signed-in account as a real athlete"
+          >
+            {isAutoEnrolling ? (
+              <RefreshCw size={14} className="animate-spin" />
+            ) : (
+              <CheckCircle2 size={14} />
+            )}
+            <span className="hidden md:inline">Auto-Enroll Me</span>
+          </button>
+
           <button
             onClick={() => setIsEnrollModalOpen(true)}
             className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-xs font-mono uppercase tracking-wider transition-all shadow-lg shadow-cyan-500/20 cursor-pointer flex items-center gap-2"

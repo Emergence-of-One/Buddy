@@ -69,12 +69,34 @@ export const googleSignInWithDrive = async (): Promise<{ user: User; accessToken
 };
 
 export const getCachedDriveToken = (): string | null => {
-  return cachedAccessToken;
+  if (cachedAccessToken) return cachedAccessToken;
+  try {
+    const stored = sessionStorage.getItem('buddy_google_oauth_token') || localStorage.getItem('buddy_google_oauth_token');
+    if (stored) {
+      cachedAccessToken = stored;
+      return stored;
+    }
+  } catch {
+    // Storage fallback
+  }
+  return null;
 };
 
 export const setCachedDriveToken = (token: string | null) => {
   cachedAccessToken = token;
-  purgeLegacyStoredToken();
+  try {
+    if (token) {
+      sessionStorage.setItem('buddy_google_oauth_token', token);
+      localStorage.setItem('buddy_google_oauth_token', token);
+    } else {
+      sessionStorage.removeItem('buddy_google_oauth_token');
+      localStorage.removeItem('buddy_google_oauth_token');
+      localStorage.removeItem('buddy_google_drive_token');
+      sessionStorage.removeItem('buddy_google_drive_token');
+    }
+  } catch {
+    // Storage fallback
+  }
 };
 
 export interface DriveFileItem {

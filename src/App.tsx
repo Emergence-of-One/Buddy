@@ -5,10 +5,10 @@ import {
   BrainCircuit, Waves, HardDrive,
   LayoutDashboard,
   Plus, Monitor, LogOut, Lock, Globe, Settings,
-  ChevronLeft, ChevronRight, Sun, Moon,
+  ChevronLeft, ChevronRight, ChevronDown, Sun, Moon,
   TrendingUp, Sparkles, Users,
   PanelLeftClose, PanelLeftOpen, Menu, X,
-  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy, LogIn, Radio, Download, Youtube
+  Bot, Gamepad2, BookOpen, Key, Share2, CheckCircle2, Trophy, LogIn, Radio, Download, FileSpreadsheet, Youtube
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { onAuthStateChanged, User as FirebaseUser, signOut } from 'firebase/auth';
@@ -29,6 +29,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, isCloudUser, configureAuthPersistence, clearRememberedCredentials, handleFirestoreError, OperationType } from './lib/firebase';
 import { setCachedDriveToken, getCachedDriveToken } from './lib/googleDrive';
+import { autoEnrollAuthorizedAccount } from './lib/autoEnrollAthlete';
 import { AuthScreen } from './components/AuthScreen';
 import { CylinderCatalogue } from './components/CylinderCatalogue';
 import { SettingsModal } from './components/SettingsModal';
@@ -54,6 +55,7 @@ import { YouTubeTab } from './components/YouTubeTab';
 import { NotificationsCenter } from './components/NotificationsCenter';
 import { ToastStack } from './components/ToastStack';
 import { DashboardAnalyticsPanel } from './components/DashboardAnalyticsPanel';
+import { NeuralMatrixExpandedModal } from './components/NeuralMatrixExpandedModal';
 import {
   type AppAlert,
   type NotifyOptions,
@@ -64,6 +66,8 @@ import {
   createAlertId,
   inferAlertCategory,
   inferAlertSeverity,
+  inferAlertTarget,
+  resolveAlertTarget,
   defaultTitleForCategory,
   shouldShowLiveToast,
   getDigestIntervalMs,
@@ -78,6 +82,7 @@ import {
   Entity, 
   ClinicMarker, 
   TrainingTask, 
+  TaskSubTask,
   AnomalyItem, 
   AppUser, 
   UserSubscriptionTier,
@@ -91,15 +96,76 @@ import {
   getFrequencyIntervalMs,
   BUILT_IN_EXPORT_PRESETS,
   applyPresetToExportConfig,
-  exportSessionTelemetryToJson
+  exportSessionTelemetryToJson,
+  generateTasksCSVContent
 } from './lib/taskExportUtils';
 import { googleSignInWithDrive } from './lib/googleDrive';
 
 // --- Mock Data ---
+const sanitizeTaskSubTasks = (raw: unknown): TaskSubTask[] => {
+  if (!Array.isArray(raw)) return [];
+  const validIdRe = /^[a-zA-Z0-9_-]{1,128}$/;
+  const seen = new Set<string>();
+  const result: TaskSubTask[] = [];
+  for (const item of raw) {
+    if (result.length >= 30) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = typeof rec.id === 'string' && validIdRe.test(rec.id)
+      ? rec.id
+      : 'st_' + Math.random().toString(36).substring(2, 9) + '_' + result.length;
+    if (seen.has(rawId)) continue;
+    const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 160) : '';
+    if (!title) continue;
+    seen.add(rawId);
+    result.push({
+      id: rawId,
+      title,
+      completed: Boolean(rec.completed),
+    });
+  }
+  return result;
+};
+
 const DEFAULT_TASKS: TrainingTask[] = [
-  { id: "t1_default", title: "RPM Management", priority: "High", game: "Forza Horizon 4", progress: 65, timeSpent: 120 },
-  { id: "t2_default", title: "Stealth Architecture", priority: "Medium", game: "Dishonored", progress: 40, timeSpent: 85 },
-  { id: "t3_default", title: "Economic Optimization", priority: "Low", game: "KCD", progress: 95, timeSpent: 45 }
+  {
+    id: "t1_default",
+    title: "RPM Management",
+    priority: "High",
+    game: "Forza Horizon 4",
+    progress: 67,
+    timeSpent: 120,
+    subTasks: [
+      { id: "st_t1_1", title: "Calibrate deadzone and linearity curves", completed: true },
+      { id: "st_t1_2", title: "Hold 7,200–7,800 RPM window through apex exits", completed: true },
+      { id: "st_t1_3", title: "Log 3 clean standing-start launches under 8.81s", completed: false },
+    ],
+  },
+  {
+    id: "t2_default",
+    title: "Stealth Architecture",
+    priority: "Medium",
+    game: "Dishonored",
+    progress: 33,
+    timeSpent: 85,
+    subTasks: [
+      { id: "st_t2_1", title: "Map vertical Blink sightlines for courtyard bypass", completed: true },
+      { id: "st_t2_2", title: "Verify zero-alert patrol timing cycle", completed: false },
+      { id: "st_t2_3", title: "Complete Clean Hands extraction without reloads", completed: false },
+    ],
+  },
+  {
+    id: "t3_default",
+    title: "Economic Optimization",
+    priority: "Low",
+    game: "KCD",
+    progress: 100,
+    timeSpent: 45,
+    subTasks: [
+      { id: "st_t3_1", title: "Audit Rattay vendor buy/sell margin spread", completed: true },
+      { id: "st_t3_2", title: "Establish alchemy potion restock loop", completed: true },
+    ],
+  }
 ];
 
 const DEFAULT_CLINIC_MARKERS: ClinicMarker[] = [
@@ -136,6 +202,14 @@ const DEFAULT_CLINIC_MARKERS: ClinicMarker[] = [
     category: "audio_sync"
   }
 ];
+
+const ALLOWED_CLINIC_CATEGORIES = new Set<NonNullable<ClinicMarker['category']>>([
+  'cooldown',
+  'crosshair',
+  'positioning',
+  'comms',
+  'audio_sync'
+]);
 
 const DEFAULT_META_ENTITIES: Entity[] = [
   { id: "e1_default", title: "Psylocke", type: "Hero", description: "High-mobility assassin. Hexakill threshold: 92%.", status: "Synced", meta: "Marvel Rivals" },
@@ -370,6 +444,8 @@ const App = () => {
     { label: "Psylocke Hexas", val: "3", change: "+1", icon: "BrainCircuit" },
     { label: "KCD world-states", val: "12", change: "Stable", icon: "Box" }
   ]);
+  const [selectedNeuralMetric, setSelectedNeuralMetric] = useState<string | null>(null);
+  const [expandedSupportNode, setExpandedSupportNode] = useState<number | null>(null);
   // Anomalies state & Modal states
   const [anomalies, setAnomalies] = useState<AnomalyItem[]>([
     {
@@ -406,6 +482,11 @@ const App = () => {
   const [selectedAnomaly, setSelectedAnomaly] = useState<AnomalyItem | null>(null);
   const [isAnomalyModalOpen, setIsAnomalyModalOpen] = useState(false);
   const [isCreateTaskModalOpen, setIsCreateTaskModalOpen] = useState(false);
+  const [isAddEntityModalOpen, setIsAddEntityModalOpen] = useState(false);
+  const [newEntityTitle, setNewEntityTitle] = useState('');
+  const [newEntityType, setNewEntityType] = useState('Hero');
+  const [newEntityMeta, setNewEntityMeta] = useState('Marvel Rivals');
+  const [newEntityDesc, setNewEntityDesc] = useState('');
 
   const unresolvedAnomaliesCount = useMemo(() => {
     return anomalies.filter(a => !a.resolved).length;
@@ -446,10 +527,15 @@ const App = () => {
   const [isAlertsOpen, setIsAlertsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'appearance' | 'audio' | 'notifications' | 'cloud'>('appearance');
   const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const autoEnrolledUidRef = useRef<string | null>(null);
   const appSettingsRef = useRef<AppSettings>(appSettings);
+  const userTierRef = useRef<UserSubscriptionTier>(userTier);
   useEffect(() => {
     appSettingsRef.current = appSettings;
   }, [appSettings]);
+  useEffect(() => {
+    userTierRef.current = userTier;
+  }, [userTier]);
 
   useEffect(() => {
     saveStoredAlerts(alerts);
@@ -493,6 +579,7 @@ const App = () => {
       const category = options?.category ?? inferAlertCategory(msg);
       const severity = options?.severity ?? inferAlertSeverity(msg);
       const title = options?.title ?? defaultTitleForCategory(category, severity);
+      const target = options?.target ?? inferAlertTarget(msg, category, options?.source);
       const alert: AppAlert = {
         id: createAlertId(),
         title,
@@ -502,6 +589,7 @@ const App = () => {
         timestampIso: new Date().toISOString(),
         read: false,
         source: options?.source,
+        target,
       };
       setAlerts((prev) => [alert, ...prev].slice(0, MAX_STORED_ALERTS));
       if (shouldShowLiveToast(currentSettings, category, severity, options?.forceToast)) {
@@ -572,6 +660,79 @@ const App = () => {
     entities,
     pushNotification,
   ]);
+
+  const [chatSessionKey, setChatSessionKey] = useState(0);
+  const [isDashboardExportMenuOpen, setIsDashboardExportMenuOpen] = useState(false);
+  const dashboardExportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isDashboardExportMenuOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        dashboardExportMenuRef.current &&
+        !dashboardExportMenuRef.current.contains(event.target as Node)
+      ) {
+        setIsDashboardExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDashboardExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDashboardExportMenuOpen]);
+
+  const handleLaunchNewCoachingSession = useCallback(() => {
+    setIsDashboardExportMenuOpen(false);
+    setChatSessionKey((prev) => prev + 1);
+    setActiveTab('chat');
+    pushNotification('Initialized a fresh AI Sensei coaching session.', {
+      category: 'system',
+      severity: 'info',
+      title: 'New AI Session Launched',
+    });
+  }, [pushNotification]);
+
+  const handleExportTelemetryCsv = useCallback(() => {
+    try {
+      const csvContent = generateTasksCSVContent(tasks, {
+        includeCompleted: true,
+        includeSyncEfficiency: true,
+        datasetScope: 'tasks',
+        clinicMarkers,
+        entities,
+      });
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const fileName = `sensei-telemetry-${stamp}.csv`;
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', fileName);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      pushNotification(`Exported ${tasks.length} task telemetry rows to ${fileName}`, {
+        category: 'system',
+        severity: 'success',
+        title: 'CSV Telemetry Exported',
+      });
+    } catch (err) {
+      console.error('Failed to export telemetry CSV:', err);
+      pushNotification('Failed to export telemetry CSV. Please try again.', {
+        category: 'system',
+        severity: 'error',
+        title: 'Export Failed',
+      });
+    }
+  }, [tasks, clinicMarkers, entities, pushNotification]);
 
   const handleMarkAlertRead = useCallback((id: string) => {
     setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)));
@@ -645,6 +806,39 @@ const App = () => {
 
   // Automated Google Drive CSV Export States & Presets
   const [isAutomatedExportModalOpen, setIsAutomatedExportModalOpen] = useState(false);
+
+  const handleActivateAlert = useCallback(
+    (alert: AppAlert) => {
+      handleMarkAlertRead(alert.id);
+      dismissToast(alert.id);
+      const target = resolveAlertTarget(alert);
+      if (!target) {
+        setIsAlertsOpen(true);
+        return;
+      }
+      setIsAlertsOpen(false);
+      setIsMobileNavOpen(false);
+      if (target.modal === 'drive_export') {
+        setIsAutomatedExportModalOpen(true);
+      } else if (target.modal === 'settings_notifications') {
+        setSettingsInitialTab('notifications');
+        setIsSettingsOpen(true);
+      } else if (target.modal === 'anomaly' && target.anomalyId) {
+        const found = anomalies.find((a) => a.id === target.anomalyId);
+        if (found) {
+          setSelectedAnomaly(found);
+          setIsAnomalyModalOpen(true);
+        } else {
+          setActiveTab('anomalies');
+        }
+      } else if (target.tab) {
+        setActiveTab(target.tab);
+      } else {
+        setIsAlertsOpen(true);
+      }
+    },
+    [anomalies, dismissToast, handleMarkAlertRead]
+  );
   const [automatedExportConfig, setAutomatedExportConfig] = useState<AutomatedDriveExportConfig>(() => {
     try {
       const saved = localStorage.getItem('sensei_drive_export_config');
@@ -912,6 +1106,7 @@ const App = () => {
       category: 'anomaly',
       severity: 'success',
       source: 'Buddy Diagnostics',
+      target: { tab: 'anomalies', label: 'View Anomalies' },
     });
   };
 
@@ -925,16 +1120,102 @@ const App = () => {
         title: 'Anomaly Cleared',
         category: 'anomaly',
         severity: 'success',
+        target: { tab: 'anomalies', label: 'View Anomalies' },
       });
+    }
+  };
+
+  const handleAddEntity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newEntityTitle.trim().slice(0, 200);
+    if (!title) return;
+    const id = 'e_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+    const newEntity: Entity = {
+      id,
+      title,
+      type: newEntityType.trim().slice(0, 100),
+      description: newEntityDesc.trim().slice(0, 1000),
+      status: 'Synced',
+      meta: newEntityMeta.trim().slice(0, 100),
+    };
+
+    setEntities(prev => [...prev, newEntity]);
+    setIsAddEntityModalOpen(false);
+    setNewEntityTitle('');
+    setNewEntityDesc('');
+
+    if (!user || !isCloudUser(user)) return;
+    try {
+      await setDoc(doc(db, 'metaEntities', id), {
+        id,
+        userId: user.uid,
+        title: newEntity.title,
+        type: newEntity.type,
+        description: newEntity.description,
+        status: newEntity.status,
+        meta: newEntity.meta,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `metaEntities/${id}`);
+      } catch (loggedErr) {
+        console.warn("Failed to persist entity to Firestore:", loggedErr);
+      }
+    }
+  };
+
+  const handleToggleEntityStatus = async (entity: Entity) => {
+    const nextStatus: Entity['status'] = entity.status === 'Synced' ? 'Pending' : entity.status === 'Pending' ? 'Processing' : 'Synced';
+    setEntities(prev => prev.map(e => e.id === entity.id ? { ...e, status: nextStatus } : e));
+
+    if (!user || !isCloudUser(user) || entity.id.endsWith('_default')) return;
+    try {
+      await updateDoc(doc(db, 'metaEntities', entity.id), {
+        status: nextStatus,
+      });
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `metaEntities/${entity.id}`);
+      } catch (loggedErr) {
+        console.warn("Failed to update entity status in Firestore:", loggedErr);
+      }
+    }
+  };
+
+  const handleDeleteEntity = async (entityId: string) => {
+    setEntities(prev => prev.filter(e => e.id !== entityId));
+
+    if (!user || !isCloudUser(user) || entityId.endsWith('_default')) return;
+    try {
+      await deleteDoc(doc(db, 'metaEntities', entityId));
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `metaEntities/${entityId}`);
+      } catch (loggedErr) {
+        console.warn("Failed to delete entity from Firestore:", loggedErr);
+      }
     }
   };
 
   const handleCreateTaskFromModal = async (taskData: Omit<TrainingTask, 'id'>) => {
     const taskId = 't_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
-    if (!user || user.uid.startsWith('sandbox_') || user.uid.startsWith('local_')) {
+    const sanitizedSubTasks = sanitizeTaskSubTasks(taskData.subTasks);
+    const computedProgress = sanitizedSubTasks.length > 0
+      ? Math.round((sanitizedSubTasks.filter(st => st.completed).length / sanitizedSubTasks.length) * 100)
+      : Math.min(100, Math.max(0, Math.round(taskData.progress)));
+
+    const localTask: TrainingTask = {
+      ...taskData,
+      id: taskId,
+      progress: computedProgress,
+      ...(sanitizedSubTasks.length > 0 ? { subTasks: sanitizedSubTasks } : {}),
+    };
+
+    if (!user || !isCloudUser(user)) {
       setTasks(prev => {
         const filtered = prev.filter(t => t.id !== taskId);
-        return [...filtered, { ...taskData, id: taskId }];
+        return [...filtered, localTask];
       });
       return;
     }
@@ -942,11 +1223,12 @@ const App = () => {
     const newTask = {
       id: taskId,
       userId: user.uid,
-      title: taskData.title,
+      title: taskData.title.trim().slice(0, 200),
       priority: taskData.priority,
-      game: taskData.game,
-      progress: taskData.progress,
-      timeSpent: taskData.timeSpent || 0,
+      game: taskData.game.trim().slice(0, 200),
+      progress: computedProgress,
+      timeSpent: Math.min(10000000, Math.max(0, Math.round(taskData.timeSpent || 0))),
+      ...(sanitizedSubTasks.length > 0 ? { subTasks: sanitizedSubTasks } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     };
@@ -955,14 +1237,108 @@ const App = () => {
       await setDoc(doc(db, 'tasks', taskId), newTask);
       setTasks(prev => {
         const filtered = prev.filter(t => t.id !== taskId);
-        return [...filtered, newTask as TrainingTask];
+        return [...filtered, localTask];
       });
     } catch (e) {
-      console.error("Error creating task:", e);
+      try {
+        handleFirestoreError(e, OperationType.CREATE, `tasks/${taskId}`);
+      } catch (loggedErr) {
+        console.error("Error creating task:", loggedErr);
+      }
       setTasks(prev => {
         const filtered = prev.filter(t => t.id !== taskId);
-        return [...filtered, { ...taskData, id: taskId }];
+        return [...filtered, localTask];
       });
+    }
+  };
+
+  const handleUpdateTaskProgress = async (taskId: string, progress: number) => {
+    const safeProgress = Math.min(100, Math.max(0, Math.round(progress)));
+    const targetTask = tasks.find(t => t.id === taskId);
+    setTasks(prev => prev.map(t => (t.id === taskId ? { ...t, progress: safeProgress } : t)));
+
+    if (!user || !isCloudUser(user) || taskId.endsWith('_default')) {
+      return;
+    }
+    if (targetTask && targetTask.progress === 100) {
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, 'tasks', taskId), {
+        progress: safeProgress,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (e) {
+      try {
+        handleFirestoreError(e, OperationType.UPDATE, `tasks/${taskId}`);
+      } catch (loggedErr) {
+        console.warn("Could not sync task progress to Firestore:", loggedErr);
+      }
+    }
+  };
+
+  const handleUpdateTaskSubTasks = async (
+    taskId: string,
+    subTasks: TaskSubTask[],
+    nextProgress?: number
+  ) => {
+    const sanitizedSubTasks = sanitizeTaskSubTasks(subTasks);
+    const targetTask = tasks.find(t => t.id === taskId);
+    const safeProgress =
+      typeof nextProgress === 'number'
+        ? Math.min(100, Math.max(0, Math.round(nextProgress)))
+        : undefined;
+
+    setTasks(prev =>
+      prev.map(t =>
+        t.id === taskId
+          ? {
+              ...t,
+              subTasks: sanitizedSubTasks,
+              ...(safeProgress !== undefined ? { progress: safeProgress } : {}),
+            }
+          : t
+      )
+    );
+
+    if (!user || !isCloudUser(user) || taskId.endsWith('_default')) {
+      return;
+    }
+    if (targetTask && targetTask.progress === 100) {
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, 'tasks', taskId), {
+        subTasks: sanitizedSubTasks,
+        ...(safeProgress !== undefined ? { progress: safeProgress } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (e) {
+      try {
+        handleFirestoreError(e, OperationType.UPDATE, `tasks/${taskId}`);
+      } catch (loggedErr) {
+        console.warn("Could not sync task sub-tasks to Firestore:", loggedErr);
+      }
+    }
+  };
+
+  const handleDeleteTask = async (taskId: string) => {
+    setTasks(prev => prev.filter(t => t.id !== taskId));
+
+    if (!user || !isCloudUser(user) || taskId.endsWith('_default')) {
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(db, 'tasks', taskId));
+    } catch (e) {
+      try {
+        handleFirestoreError(e, OperationType.DELETE, `tasks/${taskId}`);
+      } catch (loggedErr) {
+        console.warn("Could not delete task from Firestore:", loggedErr);
+      }
     }
   };
 
@@ -991,16 +1367,25 @@ const App = () => {
     }
   };
 
-  const handleAddClinicMarker = async (markerInput: Omit<ClinicMarker, 'id'>) => {
+  const handleAddClinicMarker = async (
+    markerInput: Omit<ClinicMarker, 'id'>,
+    options?: { silent?: boolean }
+  ): Promise<'cloud' | 'local' | 'fallback'> => {
     const markerId = 'm_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now().toString(36);
+    const sanitizedAuthor = markerInput.author?.trim().slice(0, 100);
+    const sanitizedCategory =
+      markerInput.category && ALLOWED_CLINIC_CATEGORIES.has(markerInput.category)
+        ? markerInput.category
+        : undefined;
+
     const sanitizedMarker: ClinicMarker = {
       id: markerId,
       type: markerInput.type.trim().slice(0, 200) || 'Telemetry Marker',
       timestamp: markerInput.timestamp.trim().slice(0, 50) || '00:00',
-      confidence: Math.min(1, Math.max(0, Number(markerInput.confidence) || 0.9)),
+      confidence: Math.min(1, Math.max(0, Number.isFinite(Number(markerInput.confidence)) ? Number(markerInput.confidence) : 0.9)),
       description: markerInput.description.trim().slice(0, 1000) || 'Custom VOD telemetry annotation.',
-      ...(markerInput.author ? { author: markerInput.author } : {}),
-      ...(markerInput.category ? { category: markerInput.category } : {}),
+      ...(sanitizedAuthor ? { author: sanitizedAuthor } : {}),
+      ...(sanitizedCategory ? { category: sanitizedCategory } : {}),
     };
 
     setClinicMarkers(prev => {
@@ -1008,8 +1393,8 @@ const App = () => {
       return [...filtered, sanitizedMarker];
     });
 
-    if (!user || user.uid.startsWith('sandbox_') || user.uid.startsWith('local_')) {
-      return;
+    if (!user || !isCloudUser(user)) {
+      return 'local';
     }
 
     try {
@@ -1020,22 +1405,28 @@ const App = () => {
         timestamp: sanitizedMarker.timestamp,
         confidence: sanitizedMarker.confidence,
         description: sanitizedMarker.description,
+        ...(sanitizedAuthor ? { author: sanitizedAuthor } : {}),
+        ...(sanitizedCategory ? { category: sanitizedCategory } : {}),
         createdAt: serverTimestamp()
       });
+      return 'cloud';
     } catch (e) {
       try {
         handleFirestoreError(e, OperationType.CREATE, `clinicMarkers/${markerId}`);
       } catch (loggedErr) {
         console.warn("Clinic marker stored locally (cloud sync skipped):", loggedErr);
-        showProNotification("Saved marker locally. Verify your email or sign in to sync markers to cloud.");
+        if (!options?.silent) {
+          showProNotification("Saved marker locally. Verify your email or sign in to sync markers to cloud.");
+        }
       }
+      return 'fallback';
     }
   };
 
   const handleDeleteClinicMarker = async (markerId: string) => {
     setClinicMarkers(prev => prev.filter(m => m.id !== markerId));
 
-    if (!user || user.uid.startsWith('sandbox_') || user.uid.startsWith('local_')) {
+    if (!user || !isCloudUser(user)) {
       return;
     }
     // Baseline default markers are local-only unless persisted
@@ -1141,13 +1532,16 @@ const App = () => {
           if (!snapshot.empty) {
             const fetchedTasks = snapshot.docs.map(docSnap => {
               const data = docSnap.data();
+              const subTasks = sanitizeTaskSubTasks(data.subTasks);
               return {
                 id: docSnap.id,
                 title: data.title || '',
                 priority: data.priority || 'Medium',
                 game: data.game || '',
                 progress: typeof data.progress === 'number' ? data.progress : 0,
-                timeSpent: typeof data.timeSpent === 'number' ? data.timeSpent : 0
+                timeSpent: typeof data.timeSpent === 'number' ? data.timeSpent : 0,
+                ...(typeof data.goalId === 'string' ? { goalId: data.goalId } : {}),
+                ...(subTasks.length > 0 ? { subTasks } : {}),
               } as TrainingTask;
             });
             const taskMap = new Map<string, TrainingTask>();
@@ -1177,16 +1571,32 @@ const App = () => {
         (snapshot) => {
           const fetchedMarkers = snapshot.docs.map(docSnap => {
             const data = docSnap.data();
+            const rawCategory = data.category;
+            const category =
+              typeof rawCategory === 'string' &&
+              ALLOWED_CLINIC_CATEGORIES.has(rawCategory as NonNullable<ClinicMarker['category']>)
+                ? (rawCategory as ClinicMarker['category'])
+                : undefined;
             return {
               id: docSnap.id,
               type: data.type || '',
               timestamp: data.timestamp || '',
               confidence: typeof data.confidence === 'number' ? data.confidence : 0,
-              description: data.description || ''
+              description: data.description || '',
+              ...(typeof data.author === 'string' && data.author ? { author: data.author } : {}),
+              ...(category ? { category } : {}),
             } as ClinicMarker;
           });
+          const fetchedKeys = new Set(
+            fetchedMarkers.map(m => `${m.timestamp.trim()}:${m.type.trim().toLowerCase()}`)
+          );
           const markerMap = new Map<string, ClinicMarker>();
-          DEFAULT_CLINIC_MARKERS.forEach(m => markerMap.set(m.id, m));
+          DEFAULT_CLINIC_MARKERS.forEach(m => {
+            const key = `${m.timestamp.trim()}:${m.type.trim().toLowerCase()}`;
+            if (!fetchedKeys.has(key)) {
+              markerMap.set(m.id, m);
+            }
+          });
           fetchedMarkers.forEach(m => markerMap.set(m.id, m));
           setClinicMarkers(Array.from(markerMap.values()));
         },
@@ -1270,9 +1680,27 @@ const App = () => {
       console.warn("Could not attach user document listener:", e);
     }
 
-    // 5. Fetch lightweight Clients count (aggregation read — avoids duplicating ClientBaseTab's live listener)
+    // 5. Auto-enroll authorized account as a real athlete (once per sign-in, idempotent) then fetch count
     let activeCountQuery = true;
-    const fetchClientCount = async () => {
+    const autoEnrollAndCount = async () => {
+      const activeAuthUser = auth.currentUser;
+      if (activeAuthUser && isCloudUser(activeAuthUser) && autoEnrolledUidRef.current !== currentUserId) {
+        autoEnrolledUidRef.current = currentUserId;
+        const enrollResult = await autoEnrollAuthorizedAccount(activeAuthUser, { tier: userTierRef.current });
+        if (activeCountQuery && enrollResult.status === 'enrolled') {
+          pushNotification(
+            `Enrolled ${enrollResult.gamerTag || 'your account'} in ClientBase${
+              enrollResult.enrichedFromYouTube ? ' (linked with YouTube)' : ''
+            }.`,
+            {
+              title: 'Athlete Auto-Enrolled',
+              category: 'system',
+              severity: 'success',
+              target: { tab: 'clientbase', label: 'Open ClientBase' },
+            }
+          );
+        }
+      }
       try {
         const countQuery = query(collection(db, 'clients'), where('userId', '==', currentUserId));
         const countSnap = await getCountFromServer(countQuery);
@@ -1283,15 +1711,16 @@ const App = () => {
         console.warn("Clients count aggregation notice:", err);
       }
     };
-    fetchClientCount();
+    void autoEnrollAndCount();
 
     return () => {
       activeCountQuery = false;
       unsubs.forEach(unsub => unsub());
     };
-  }, [currentUserId]);
+  }, [currentUserId, pushNotification]);
 
   const handleSignOut = async () => {
+    autoEnrolledUidRef.current = null;
     try {
       setCachedDriveToken(null);
       localStorage.removeItem('buddy_local_pilot_session');
@@ -1694,8 +2123,8 @@ const App = () => {
       {/* Main Content Area */}
       <main id="main-content" tabIndex={-1} className="flex-1 relative z-10 flex flex-col overflow-hidden min-w-0 focus:outline-none">
         {/* Top Header */}
-        <header aria-label="Top Telemetry Bar" className="h-16 border-b border-slate-900/80 bg-slate-950/40 backdrop-blur-xl flex items-center justify-between px-4 sm:px-8 shrink-0">
-          <div className="flex items-center gap-2 sm:gap-3">
+        <header aria-label="Top Telemetry Bar" className="relative z-30 h-16 border-b border-slate-900/80 bg-slate-950/40 backdrop-blur-xl flex items-center justify-between px-3 sm:px-8 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
             {/* Mobile Hamburger Button (<768px) */}
             <button
               id="btn-mobile-nav-hamburger"
@@ -1731,9 +2160,9 @@ const App = () => {
 
             <div className="h-4 w-px bg-slate-800 hidden sm:block" />
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <div className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse shadow-[0_0_8px_rgba(34,211,238,0.5)]" aria-hidden="true" />
-              <span className="text-[10px] font-mono text-slate-400 uppercase tracking-[0.2em]">Buddy: Active</span>
+              <span className="text-[10px] font-mono text-slate-400 uppercase tracking-[0.2em] hidden sm:inline">Buddy: Active</span>
             </div>
             <div className="h-4 w-px bg-slate-800 mx-1 hidden sm:block" />
             <button
@@ -1753,7 +2182,7 @@ const App = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
              {!user && (
                <button
                  id="btn-header-sign-in"
@@ -1786,7 +2215,7 @@ const App = () => {
                   document.body.setAttribute('data-theme', newTheme);
                 }}
                 aria-label={appSettings.theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-                className="p-2 hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
+                className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 p-2 flex items-center justify-center hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
                 title={`Switch to ${appSettings.theme === 'light' ? 'Dark' : 'Light'} Mode`}
              >
                 {appSettings.theme === 'light' ? (
@@ -1806,6 +2235,7 @@ const App = () => {
                 onDismissAlert={handleDismissAlert}
                 onClearAll={handleClearAllAlerts}
                 onTriggerDigest={handleTriggerDigest}
+                onSelectAlert={handleActivateAlert}
                 onOpenSettings={() => {
                   setSettingsInitialTab('notifications');
                   setIsSettingsOpen(true);
@@ -1818,7 +2248,7 @@ const App = () => {
                   setIsSettingsOpen(true);
                 }}
                 aria-label="Open system settings"
-                className="p-2 hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
+                className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 p-2 flex items-center justify-center hover:bg-slate-900 rounded-xl transition-all border border-transparent hover:border-slate-800 relative group cursor-pointer shrink-0"
                 title="System Settings"
              >
                 <Settings size={18} className="text-slate-500 group-hover:text-cyan-400" aria-hidden="true" />
@@ -1832,6 +2262,7 @@ const App = () => {
             toasts={visibleToasts}
             onDismiss={dismissToast}
             onOpenInbox={() => setIsAlertsOpen(true)}
+            onSelectToast={handleActivateAlert}
           />
 
           <AnimatePresence mode="wait">
@@ -1853,7 +2284,7 @@ const App = () => {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -10 }}
               >
-                <ChatTab onNavigateTab={(tab) => setActiveTab(tab)} />
+                <ChatTab key={chatSessionKey} onNavigateTab={(tab) => setActiveTab(tab)} />
               </motion.div>
             )}
 
@@ -1971,7 +2402,7 @@ const App = () => {
                 exit={{ opacity: 0, y: -10 }}
                 className="space-y-8"
               >
-                {/* Dashboard Header & Export */}
+                {/* Dashboard Header & Quick-Action Toolbar */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
                     <h2 className="text-2xl font-bold tracking-tight text-white">Dashboard</h2>
@@ -1979,16 +2410,110 @@ const App = () => {
                       Live operational metrics, support nodes, and session telemetry
                     </p>
                   </div>
-                  <button
-                    id="btn-export-session-telemetry-json"
-                    type="button"
-                    onClick={handleExportSessionTelemetryJson}
-                    aria-label="Export current session telemetry and metrics as JSON"
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-cyan-500/50 text-cyan-400 text-xs font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  <div
+                    role="toolbar"
+                    aria-label="Dashboard quick actions"
+                    className="flex flex-wrap items-center gap-2 shrink-0"
                   >
-                    <Download size={14} aria-hidden="true" />
-                    <span>Export JSON</span>
-                  </button>
+                    <button
+                      id="btn-launch-new-ai-session"
+                      type="button"
+                      onClick={handleLaunchNewCoachingSession}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-mono font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-[0_0_16px_rgba(34,211,238,0.2)]"
+                    >
+                      <Bot size={14} aria-hidden="true" />
+                      <span>New AI Session</span>
+                    </button>
+
+                    <div ref={dashboardExportMenuRef} className="relative inline-flex shrink-0">
+                      <button
+                        id="btn-export-session-telemetry-json"
+                        type="button"
+                        onClick={handleExportSessionTelemetryJson}
+                        aria-label="Export current session telemetry and metrics as JSON"
+                        className="inline-flex items-center justify-center gap-2 pl-3.5 pr-3 py-2 rounded-l-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-cyan-500/50 text-cyan-400 text-xs font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Download size={14} aria-hidden="true" />
+                        <span>Export Telemetry</span>
+                      </button>
+                      <button
+                        id="btn-export-telemetry-menu"
+                        type="button"
+                        onClick={() => setIsDashboardExportMenuOpen((prev) => !prev)}
+                        aria-label="More telemetry export options"
+                        aria-haspopup="menu"
+                        aria-expanded={isDashboardExportMenuOpen}
+                        className="inline-flex items-center justify-center px-2.5 py-2 rounded-r-xl bg-slate-900 hover:bg-slate-800 border border-l-0 border-slate-700 hover:border-cyan-500/50 text-cyan-400 transition-colors cursor-pointer"
+                      >
+                        <ChevronDown
+                          size={14}
+                          aria-hidden="true"
+                          className={`transition-transform duration-150 ${isDashboardExportMenuOpen ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+
+                      <AnimatePresence>
+                        {isDashboardExportMenuOpen && (
+                          <motion.div
+                            role="menu"
+                            aria-label="Telemetry export formats"
+                            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                            transition={{ duration: 0.14 }}
+                            className="absolute right-0 top-full mt-2 w-60 rounded-xl bg-slate-950/95 backdrop-blur-md border border-cyan-500/30 shadow-2xl shadow-black/60 py-1.5 z-40"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setIsDashboardExportMenuOpen(false);
+                                handleExportSessionTelemetryJson();
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-mono text-slate-200 hover:bg-slate-900 hover:text-cyan-300 transition-colors cursor-pointer"
+                            >
+                              <Download size={14} className="text-cyan-400 shrink-0" aria-hidden="true" />
+                              <div>
+                                <div className="font-semibold">Session Telemetry (JSON)</div>
+                                <div className="text-[10px] text-slate-400">Metrics, matrix &amp; snapshot</div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setIsDashboardExportMenuOpen(false);
+                                handleExportTelemetryCsv();
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-mono text-slate-200 hover:bg-slate-900 hover:text-cyan-300 transition-colors cursor-pointer"
+                            >
+                              <FileSpreadsheet size={14} className="text-emerald-400 shrink-0" aria-hidden="true" />
+                              <div>
+                                <div className="font-semibold">Tasks &amp; Metrics (CSV)</div>
+                                <div className="text-[10px] text-slate-400">Spreadsheet-ready export</div>
+                              </div>
+                            </button>
+                            <div className="my-1 border-t border-slate-800" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setIsDashboardExportMenuOpen(false);
+                                setIsAutomatedExportModalOpen(true);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-mono text-slate-200 hover:bg-slate-900 hover:text-cyan-300 transition-colors cursor-pointer"
+                            >
+                              <HardDrive size={14} className="text-amber-400 shrink-0" aria-hidden="true" />
+                              <div>
+                                <div className="font-semibold">Google Drive Sync...</div>
+                                <div className="text-[10px] text-slate-400">Configure automated backup</div>
+                              </div>
+                            </button>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Interactive Analytics Panel */}
@@ -1999,26 +2524,64 @@ const App = () => {
                   onNotify={pushNotification}
                   rightRailSlot={
                     <CyberPanel title="Lead support Nodes" icon={Link} className="p-4">
-                       <div className="space-y-4 py-2">
+                       <div className="space-y-3 py-2">
                           {[
-                            { name: "BaNano core", status: "Connected", icon: Cpu, type: "Replit" },
-                            { name: "Archive Prime", status: "Synced", icon: Database, type: "Airtable" },
-                            { name: "Skill Issue Engine", status: "Active", icon: BrainCircuit, type: "VOD Review" }
-                          ].map((conn, i) => (
-                            <div key={i} className="flex items-center justify-between p-3 bg-slate-900/40 rounded-xl border border-slate-800/50 hover:border-cyan-500/30 transition-all cursor-pointer">
-                               <div className="flex items-center gap-3">
-                                  <conn.icon size={16} className="text-cyan-400" />
-                                  <div>
-                                     <div className="text-[11px] font-bold text-white uppercase italic">{conn.name}</div>
-                                     <div className="text-[9px] font-mono text-slate-500 uppercase">{conn.type}</div>
+                            { name: "BaNano core", status: "Connected", icon: Cpu, type: "Replit", pingMs: 3.8, jitterMs: 0.4, uptime: "99.98%", stream: "Direct Pipe", syncRate: "1,240 pkt/s" },
+                            { name: "Archive Prime", status: "Synced", icon: Database, type: "Airtable", pingMs: 8.2, jitterMs: 0.9, uptime: "100.0%", stream: "Delta Replicate", syncRate: "428 pkt/s" },
+                            { name: "Skill Issue Engine", status: "Active", icon: BrainCircuit, type: "VOD Review", pingMs: 11.4, jitterMs: 1.2, uptime: "99.92%", stream: "CV Frame Pipeline", syncRate: "60 fps sync" }
+                          ].map((conn, i) => {
+                            const isExpanded = expandedSupportNode === i;
+                            return (
+                              <div
+                                key={i}
+                                role="button"
+                                tabIndex={0}
+                                aria-expanded={isExpanded}
+                                onClick={() => setExpandedSupportNode(isExpanded ? null : i)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setExpandedSupportNode(isExpanded ? null : i);
+                                  }
+                                }}
+                                className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                                  isExpanded
+                                    ? 'bg-slate-900/90 border-cyan-500/60 shadow-lg shadow-cyan-950/30'
+                                    : 'bg-slate-900/40 border-slate-800/50 hover:border-cyan-500/40 hover:bg-slate-900/60'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <div className="flex items-center gap-3">
+                                    <conn.icon size={16} className="text-cyan-400" />
+                                    <div>
+                                      <div className="text-[11px] font-bold text-white uppercase italic">{conn.name}</div>
+                                      <div className="text-[9px] font-mono text-slate-500 uppercase">{conn.type}</div>
+                                    </div>
                                   </div>
-                               </div>
-                               <div className="flex items-center gap-2">
-                                  <div className={`w-1.5 h-1.5 rounded-full ${conn.status === 'Connected' || conn.status === 'Active' ? 'bg-cyan-500 animate-pulse shadow-[0_0_5px_#06b6d4]' : 'bg-emerald-500 shadow-[0_0_5px_#10b981]'}`} />
-                                  <span className="text-[9px] font-mono text-slate-400 uppercase tracking-tighter">{conn.status}</span>
-                               </div>
-                            </div>
-                          ))}
+                                  <div className="flex items-center gap-2">
+                                    <div className={`w-1.5 h-1.5 rounded-full ${conn.status === 'Connected' || conn.status === 'Active' ? 'bg-cyan-500 animate-pulse shadow-[0_0_5px_#06b6d4]' : 'bg-emerald-500 shadow-[0_0_5px_#10b981]'}`} />
+                                    <span className="text-[9px] font-mono text-slate-400 uppercase tracking-tighter">{conn.status}</span>
+                                  </div>
+                                </div>
+                                {isExpanded && (
+                                  <div className="mt-2.5 pt-2 border-t border-slate-800/80 grid grid-cols-2 gap-2 text-[10px] font-mono">
+                                    <div className="p-1.5 rounded bg-slate-950/80 border border-slate-800/60">
+                                      <span className="text-slate-500 block text-[9px]">PING LATENCY</span>
+                                      <span className="text-white font-bold tabular-nums">{conn.pingMs} ms (±{conn.jitterMs}ms)</span>
+                                    </div>
+                                    <div className="p-1.5 rounded bg-slate-950/80 border border-slate-800/60">
+                                      <span className="text-slate-500 block text-[9px]">UPTIME SLA</span>
+                                      <span className="text-emerald-400 font-bold tabular-nums">{conn.uptime}</span>
+                                    </div>
+                                    <div className="p-1.5 rounded bg-slate-950/80 border border-slate-800/60 col-span-2 flex justify-between">
+                                      <span className="text-slate-500">{conn.stream}</span>
+                                      <span className="text-cyan-400 font-bold tabular-nums">{conn.syncRate}</span>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                        </div>
                     </CyberPanel>
                   }
@@ -2060,24 +2623,49 @@ const App = () => {
                   </button>
                 </div>
 
-                {/* Sub Panels */}
+                {/* Sub Panels (Expandable to reveal advanced historical telemetry) */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                   {neuralMatrix.map((stat, i) => {
                     const IconComponent = iconMap[stat.icon] || Box;
                     return (
-                      <CyberPanel key={i} className="p-5">
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="p-2 bg-cyan-500/10 rounded-lg text-cyan-400">
-                            <IconComponent size={18} />
+                      <div
+                        key={i}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Open advanced historical telemetry for ${stat.label}`}
+                        onClick={() => setSelectedNeuralMetric(stat.label)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedNeuralMetric(stat.label);
+                          }
+                        }}
+                        className="cursor-pointer group focus:outline-none focus:ring-2 focus:ring-cyan-500/50 rounded-2xl transition-all"
+                      >
+                        <CyberPanel className="p-5 transition-all duration-200 group-hover:border-cyan-500/60 group-hover:bg-slate-900/60 group-hover:shadow-lg group-hover:shadow-cyan-950/30">
+                          <div className="flex items-center justify-between mb-3">
+                            <div className="p-2 bg-cyan-500/10 rounded-lg text-cyan-400 group-hover:text-cyan-300 group-hover:bg-cyan-500/20 transition-colors">
+                              <IconComponent size={18} />
+                            </div>
+                            <span className="text-[10px] font-mono text-emerald-500 uppercase">{stat.change}</span>
                           </div>
-                          <span className="text-[10px] font-mono text-emerald-500 uppercase">{stat.change}</span>
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-500 uppercase tracking-widest mb-1">{stat.label}</div>
-                        <div className="text-xl font-black italic uppercase text-white tracking-tighter">{stat.val}</div>
-                      </CyberPanel>
+                          <div className="text-[10px] font-mono text-slate-500 uppercase tracking-widest mb-1 group-hover:text-slate-400 transition-colors">{stat.label}</div>
+                          <div className="text-xl font-black italic uppercase text-white tracking-tighter">{stat.val}</div>
+                          <div className="flex items-center justify-between pt-2.5 border-t border-slate-800/60 mt-3 text-[10px] font-mono text-slate-500 group-hover:text-cyan-400 transition-colors">
+                            <span>Historical Telemetry</span>
+                            <TrendingUp size={12} />
+                          </div>
+                        </CyberPanel>
+                      </div>
                     );
                   })}
                 </div>
+
+                {/* Neural Matrix Historical Telemetry Modal */}
+                <NeuralMatrixExpandedModal
+                  selectedLabel={selectedNeuralMetric}
+                  onClose={() => setSelectedNeuralMetric(null)}
+                />
               </motion.div>
             )}
 
@@ -2110,7 +2698,10 @@ const App = () => {
                       <h2 className="text-3xl font-black italic tracking-tighter uppercase text-white">The Meta</h2>
                       <p className="text-xs font-mono text-slate-500 uppercase tracking-widest mt-1">Hero signatures & Tactical geometry</p>
                    </div>
-                   <button className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold py-2 px-6 rounded-xl transition-all shadow-lg shadow-cyan-500/20 text-xs uppercase tracking-widest flex items-center gap-2">
+                   <button
+                     onClick={() => setIsAddEntityModalOpen(true)}
+                     className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold py-2 px-6 rounded-xl transition-all shadow-lg shadow-cyan-500/20 text-xs uppercase tracking-widest flex items-center gap-2 cursor-pointer"
+                   >
                        <Plus size={16} /> Add Protocol
                    </button>
                 </div>
@@ -2130,9 +2721,22 @@ const App = () => {
                         "{entity.description}"
                       </p>
                       <div className="flex items-center justify-between pt-4 border-t border-slate-900">
-                        <button className="text-[10px] font-mono text-slate-500 hover:text-cyan-400 uppercase tracking-widest flex items-center gap-1.5 transition-colors">
-                           <ExternalLink size={12} /> Sync Link
+                        <button
+                          onClick={() => handleToggleEntityStatus(entity)}
+                          className="text-[10px] font-mono text-slate-400 hover:text-cyan-400 uppercase tracking-widest flex items-center gap-1.5 transition-colors cursor-pointer"
+                          title="Toggle Sync Status"
+                        >
+                           <ExternalLink size={12} /> Sync Link ({entity.status})
                         </button>
+                        {!entity.id.endsWith('_default') && (
+                          <button
+                            onClick={() => handleDeleteEntity(entity.id)}
+                            className="text-[10px] font-mono text-rose-400 hover:text-rose-300 uppercase tracking-widest flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Delete Protocol"
+                          >
+                            <Trash2 size={12} /> Delete
+                          </button>
+                        )}
                       </div>
                     </CyberPanel>
                   ))}
@@ -2152,7 +2756,7 @@ const App = () => {
                   markers={clinicMarkers}
                   onAddMarker={handleAddClinicMarker}
                   onDeleteMarker={handleDeleteClinicMarker}
-                  isCloudSynced={Boolean(user && !user.uid.startsWith('sandbox_') && !user.uid.startsWith('local_'))}
+                  isCloudSynced={Boolean(user && isCloudUser(user))}
                 />
               </motion.div>
             )}
@@ -2168,7 +2772,10 @@ const App = () => {
                 <LockerRoomTab
                   externalTasks={tasks}
                   isCloudSynced={Boolean(user && isCloudUser(user))}
+                  onUpdateTaskProgress={handleUpdateTaskProgress}
+                  onUpdateTaskSubTasks={handleUpdateTaskSubTasks}
                   onUpdateTaskTime={handleUpdateTaskTime}
+                  onDeleteTask={handleDeleteTask}
                 />
               </motion.div>
             )}
@@ -2401,6 +3008,7 @@ const App = () => {
             category,
             severity: category === 'anomaly' ? 'warning' : 'success',
             source: 'Alert Test',
+            target: { modal: 'settings_notifications', label: 'Alert Settings' },
           });
         }}
         onUpdateSettings={(newSettings) => {
@@ -2416,6 +3024,84 @@ const App = () => {
         onClose={() => setIsCreateTaskModalOpen(false)}
         onCreateTask={handleCreateTaskFromModal}
       />
+
+      {isAddEntityModalOpen && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-white font-mono uppercase">Add Meta Protocol</h3>
+              <button onClick={() => setIsAddEntityModalOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleAddEntity} className="space-y-4">
+              <div>
+                <label className="text-xs font-mono text-slate-400 block mb-1">Protocol Title</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={newEntityTitle}
+                  onChange={(e) => setNewEntityTitle(e.target.value)}
+                  placeholder="e.g. Psionic Breach Matrix"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-sm text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-mono text-slate-400 block mb-1">Type</label>
+                  <select
+                    value={newEntityType}
+                    onChange={(e) => setNewEntityType(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-xs font-mono text-white"
+                  >
+                    <option value="Hero">Hero</option>
+                    <option value="Technology">Technology</option>
+                    <option value="Tactic">Tactic</option>
+                    <option value="Character">Character</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-mono text-slate-400 block mb-1">Game / Universe</label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={newEntityMeta}
+                    onChange={(e) => setNewEntityMeta(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-xs font-mono text-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-mono text-slate-400 block mb-1">Description / Notes</label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={newEntityDesc}
+                  onChange={(e) => setNewEntityDesc(e.target.value)}
+                  placeholder="Describe tactical advantages..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-sm text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsAddEntityModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-mono text-slate-300 hover:bg-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-xs font-mono font-bold text-slate-950 cursor-pointer"
+                >
+                  Publish Protocol
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <AnomalyModal
         anomaly={selectedAnomaly}

@@ -82,9 +82,38 @@ async function startServer() {
   app.get("/api/clinic/markers", (req, res) => {
     console.log("GET /api/clinic/markers");
     res.json([
-      { id: "m1", type: "Precision Weave", timestamp: "04:22", confidence: 0.98, description: "Frame-perfect input synchronization detected." },
-      { id: "m2", type: "Gap Jump", timestamp: "12:15", confidence: 0.85, description: "Midtown right-side bypass executed successfully." },
-      { id: "m3", type: "Neural Stability Drop", timestamp: "18:40", confidence: 0.92, description: "Response latency exceeded 12ms threshold." }
+      {
+        id: "m_cb2077",
+        type: "CB2077-001 Mirror Crash",
+        timestamp: "00:35",
+        confidence: 0.99,
+        description: "Quick Resume VRAM heap deadlock during Brain Wash bridge Kabayan Foods scene (6:09 AM UTC). Photo Mode save conflict detected.",
+        category: "cooldown"
+      },
+      {
+        id: "m_hexakill",
+        type: "Midtown Hexakill",
+        timestamp: "04:22",
+        confidence: 0.98,
+        description: "Midtown right-side high-ground 45° flank by Psylocke/Thor. Gamma Overdrive timing synchronization.",
+        category: "crosshair"
+      },
+      {
+        id: "m2_default",
+        type: "Gap Jump",
+        timestamp: "12:15",
+        confidence: 0.85,
+        description: "Midtown central choke bypass executed successfully.",
+        category: "positioning"
+      },
+      {
+        id: "m3_default",
+        type: "Neural Stability Drop",
+        timestamp: "18:40",
+        confidence: 0.92,
+        description: "Response latency exceeded 12ms threshold during heavy teamfight.",
+        category: "audio_sync"
+      }
     ]);
   });
 
@@ -260,26 +289,59 @@ async function startServer() {
         };
       };
 
-      const generatedMarkers = (parsed.markers || []).slice(0, 6).map((m) => ({
+      const safeDuration = Math.min(7200, Math.max(10, Number(durationSeconds) || 180));
+      const clampScore = (val: unknown, fallback = 75) => {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return fallback;
+        return Math.round(Math.min(100, Math.max(0, num)));
+      };
+      const normalizeTimestamp = (raw: unknown, idx: number) => {
+        const str = String(raw || "").trim();
+        const match = str.match(/^(\d{1,2}):(\d{2})$/);
+        if (match) {
+          const mins = Number(match[1]);
+          const secs = Number(match[2]);
+          if (secs < 60) {
+            const total = Math.min(safeDuration, Math.max(0, mins * 60 + secs));
+            const outM = Math.floor(total / 60).toString().padStart(2, "0");
+            const outS = (total % 60).toString().padStart(2, "0");
+            return `${outM}:${outS}`;
+          }
+        }
+        const fallbackSec = Math.min(safeDuration, Math.max(0, Math.floor((safeDuration / 5) * (idx + 1))));
+        return `${Math.floor(fallbackSec / 60).toString().padStart(2, "0")}:${(fallbackSec % 60).toString().padStart(2, "0")}`;
+      };
+
+      const generatedMarkers = (parsed.markers || []).slice(0, 6).map((m, idx) => ({
         id: "m_ai_" + Math.random().toString(36).substring(2, 9),
-        type: String(m.type || "Coaching Alert").slice(0, 100),
+        type: String(m.type || "Coaching Alert").trim().slice(0, 100) || "Coaching Alert",
         category: ["cooldown", "crosshair", "positioning", "audio_sync"].includes(m.category)
           ? m.category
           : "positioning",
-        timestamp: String(m.timestamp || "00:30").slice(0, 16),
-        confidence: Math.min(1, Math.max(0, Number(m.confidence) || 0.85)),
-        description: String(m.description || "").slice(0, 600),
+        timestamp: normalizeTimestamp(m.timestamp, idx),
+        confidence: Math.min(1, Math.max(0, Number.isFinite(Number(m.confidence)) ? Number(m.confidence) : 0.85)),
+        description: String(m.description || "").trim().slice(0, 600),
         author: "Buddy Sensei AI"
       }));
+
+      const normalizedSummary = parsed.summary
+        ? {
+            overallScore: clampScore(parsed.summary.overallScore),
+            positioningScore: clampScore(parsed.summary.positioningScore),
+            cooldownDiscipline: clampScore(parsed.summary.cooldownDiscipline),
+            aimStability: clampScore(parsed.summary.aimStability),
+            recommendation: String(parsed.summary.recommendation || "").trim().slice(0, 400)
+          }
+        : null;
 
       res.json({
         success: true,
         videoName,
         game,
-        durationSeconds,
+        durationSeconds: safeDuration,
         model: "gemini-helium",
         markers: generatedMarkers,
-        summary: parsed.summary || null
+        summary: normalizedSummary
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to run Gemini VOD analysis.";
@@ -736,71 +798,146 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
   });
 
   // 3. Game Tracker & Ledgers (/api/games/library)
+  const trackedGames: Array<{
+    id: string;
+    title: string;
+    platform: string;
+    status: string;
+    hoursLogged: number;
+    syncEfficiency: number;
+    activeBuild: string;
+    quickResumeStatus: string;
+    specialNotice?: string;
+    metaStats?: {
+      heroesTotal: number;
+      mapsTotal: number;
+      activeTeamUps: string[];
+    };
+    recordSplit?: string;
+    peakSpeedKmh?: number;
+    maxSkillChain?: number;
+  }> = [
+    {
+      id: "g_rivals",
+      title: "Marvel Rivals",
+      platform: "PC / Xbox Series",
+      status: "Active Mastery",
+      hoursLogged: 342,
+      syncEfficiency: 95,
+      activeBuild: "Vanguard / Strategist Flex",
+      quickResumeStatus: "Enabled",
+      metaStats: {
+        heroesTotal: 47,
+        mapsTotal: 20,
+        activeTeamUps: ["Gamma Overdrive", "Lightning Relay", "Kinetic Barrier"]
+      }
+    },
+    {
+      id: "g_forza",
+      title: "Forza Horizon 4 / 5",
+      platform: "Xbox One / PC",
+      status: "Telemetry Monitored",
+      hoursLogged: 418,
+      syncEfficiency: 91,
+      activeBuild: "S2 Class Koenigsegg Agera RS",
+      quickResumeStatus: "Enabled",
+      recordSplit: "00:08.809 dead-heat",
+      peakSpeedKmh: 313,
+      maxSkillChain: 12000
+    },
+    {
+      id: "g_cyberpunk",
+      title: "Cyberpunk 2077",
+      platform: "Xbox One (10.0.26100.7815)",
+      status: "Quarantined",
+      hoursLogged: 165,
+      syncEfficiency: 78,
+      activeBuild: "Sandevistan Katana / Netrunner",
+      specialNotice: "CB2077-001 Mirror Crash mitigation applied. Quick Resume DISABLED.",
+      quickResumeStatus: "Disabled (Fix CB2077-001)"
+    },
+    {
+      id: "g_kcd",
+      title: "Kingdom Come: Deliverance",
+      platform: "Xbox One / PC",
+      status: "Active Mastery",
+      hoursLogged: 290,
+      syncEfficiency: 88,
+      activeBuild: "Paladin Protocol (Skalitz Max Vitality)",
+      specialNotice: "Quick Resume state preserved for Skalitz world-state economy.",
+      quickResumeStatus: "Preserved"
+    },
+    {
+      id: "g_dishonored",
+      title: "Dishonored 2",
+      platform: "PC",
+      status: "Benchmark Sandbox",
+      hoursLogged: 112,
+      syncEfficiency: 82,
+      activeBuild: "Clean Hands / Ghost Architecture",
+      quickResumeStatus: "Enabled"
+    }
+  ];
+
+  app.post("/api/games/library", (req, res) => {
+    const {
+      title,
+      platform,
+      status = "Active Mastery",
+      activeBuild = "Standard Loadout",
+      hoursLogged = 0,
+      quickResumeStatus = "Enabled",
+      specialNotice
+    } = req.body || {};
+
+    const cleanTitle = typeof title === "string" ? title.trim().slice(0, 100) : "";
+    const cleanPlatform = typeof platform === "string" ? platform.trim().slice(0, 60) : "";
+    const cleanBuild = typeof activeBuild === "string" && activeBuild.trim()
+      ? activeBuild.trim().slice(0, 120)
+      : "Standard Loadout";
+    const allowedStatuses = ["Active Mastery", "Telemetry Monitored", "Benchmark Sandbox", "Quarantined"];
+    const cleanStatus = allowedStatuses.includes(status) ? status : "Active Mastery";
+    const allowedQR = ["Enabled", "Preserved", "Disabled"];
+    const cleanQR = allowedQR.includes(quickResumeStatus) ? quickResumeStatus : "Enabled";
+    const parsedHours = Number.isFinite(Number(hoursLogged)) && Number(hoursLogged) >= 0
+      ? Math.min(99999, Math.round(Number(hoursLogged)))
+      : 0;
+
+    if (!cleanTitle) {
+      return res.status(400).json({ error: "Game title is required." });
+    }
+    if (!cleanPlatform) {
+      return res.status(400).json({ error: "Platform is required." });
+    }
+
+    const exists = trackedGames.some((g) => g.title.toLowerCase() === cleanTitle.toLowerCase());
+    if (exists) {
+      return res.status(409).json({ error: `"${cleanTitle}" is already in your game library.` });
+    }
+
+    const newGame = {
+      id: "g_" + Math.random().toString(36).substring(2, 9),
+      title: cleanTitle,
+      platform: cleanPlatform,
+      status: cleanStatus,
+      hoursLogged: parsedHours,
+      syncEfficiency: 90,
+      activeBuild: cleanBuild,
+      quickResumeStatus: cleanQR,
+      ...(typeof specialNotice === "string" && specialNotice.trim()
+        ? { specialNotice: specialNotice.trim().slice(0, 200) }
+        : {})
+    };
+
+    trackedGames.unshift(newGame);
+    console.log(`POST /api/games/library: added "${newGame.title}" (${newGame.platform})`);
+    res.status(201).json({ success: true, game: newGame, totalGames: trackedGames.length });
+  });
+
   app.get("/api/games/library", (req, res) => {
     console.log("GET /api/games/library");
     res.json({
-      games: [
-        {
-          id: "g_rivals",
-          title: "Marvel Rivals",
-          platform: "PC / Xbox Series",
-          status: "Active Mastery",
-          hoursLogged: 342,
-          syncEfficiency: 95,
-          activeBuild: "Vanguard / Strategist Flex",
-          quickResumeStatus: "Enabled",
-          metaStats: {
-            heroesTotal: 47,
-            mapsTotal: 20,
-            activeTeamUps: ["Gamma Overdrive", "Lightning Relay", "Kinetic Barrier"]
-          }
-        },
-        {
-          id: "g_forza",
-          title: "Forza Horizon 4 / 5",
-          platform: "Xbox One / PC",
-          status: "Telemetry Monitored",
-          hoursLogged: 418,
-          syncEfficiency: 91,
-          activeBuild: "S2 Class Koenigsegg Agera RS",
-          quickResumeStatus: "Enabled",
-          recordSplit: "00:08.809 dead-heat",
-          peakSpeedKmh: 313,
-          maxSkillChain: 12000
-        },
-        {
-          id: "g_cyberpunk",
-          title: "Cyberpunk 2077",
-          platform: "Xbox One (10.0.26100.7815)",
-          status: "Quarantined",
-          hoursLogged: 165,
-          syncEfficiency: 78,
-          activeBuild: "Sandevistan Katana / Netrunner",
-          specialNotice: "CB2077-001 Mirror Crash mitigation applied. Quick Resume DISABLED.",
-          quickResumeStatus: "Disabled (Fix CB2077-001)"
-        },
-        {
-          id: "g_kcd",
-          title: "Kingdom Come: Deliverance",
-          platform: "Xbox One / PC",
-          status: "Active Mastery",
-          hoursLogged: 290,
-          syncEfficiency: 88,
-          activeBuild: "Paladin Protocol (Skalitz Max Vitality)",
-          specialNotice: "Quick Resume state preserved for Skalitz world-state economy.",
-          quickResumeStatus: "Preserved"
-        },
-        {
-          id: "g_dishonored",
-          title: "Dishonored 2",
-          platform: "PC",
-          status: "Benchmark Sandbox",
-          hoursLogged: 112,
-          syncEfficiency: 82,
-          activeBuild: "Clean Hands / Ghost Architecture",
-          quickResumeStatus: "Enabled"
-        }
-      ],
+      games: trackedGames,
       rivalsComparison: {
         season0: {
           heroes: [
@@ -1062,29 +1199,69 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
   });
 
   // 6b. Clinic Coach & Midtown Hexakill Guidance (/api/clinic-coach)
-  app.post("/api/clinic-coach", (req, res) => {
-    const { timestamp = "00:35", eventType = "Crash Anomaly", userQuery } = req.body;
-    console.log(`POST /api/clinic-coach - Timestamp: ${timestamp}, Event: ${eventType}`);
+  app.post("/api/clinic-coach", async (req, res) => {
+    const {
+      timestamp = "00:35",
+      eventType = "Crash Anomaly",
+      markerDescription = "",
+      userQuery = ""
+    } = req.body || {};
+    const safeTimestamp = String(timestamp || "00:35").trim().slice(0, 20);
+    const safeEventType = String(eventType || "Crash Anomaly").trim().slice(0, 120);
+    const safeDescription = String(markerDescription || "").trim().slice(0, 600);
+    const trimmedQuery = String(userQuery || "").trim().slice(0, 500);
+    console.log(`POST /api/clinic-coach - Timestamp: ${safeTimestamp}, Event: ${safeEventType}`);
 
-    const normalizedEvent = String(eventType).toLowerCase();
+    const normalizedEvent = safeEventType.toLowerCase();
     let contextualNote =
-      "Aetherium Coach verified: Follow 3-step quarantine protocol to eliminate frame drops permanently.";
+      `Telemetry review (${safeEventType} @ ${safeTimestamp}): Baseline stream verified against 400Mbps / 4ms spec. Check cooldown pacing and frame stability around this window.`;
+    let source: "gemini" | "telemetry_rules" = "telemetry_rules";
 
-    if (userQuery) {
-      contextualNote = `Sensei telemetry note for "${userQuery}" (${eventType} @ ${timestamp}): Telemetry stream verified against Bedrock 400Mbps / 4ms baseline. Prioritize timing alignment and isolated cache profiles.`;
+    if (trimmedQuery) {
+      contextualNote = `Sensei telemetry note for "${trimmedQuery}" (${safeEventType} @ ${safeTimestamp}): Stream verified against Bedrock 400Mbps / 4ms baseline. Prioritize timing alignment and isolated cache profiles.`;
     } else if (normalizedEvent.includes("hexakill") || normalizedEvent.includes("precision weave")) {
-      contextualNote = `Midtown Hexakill guidance (${timestamp}): Hold Gamma Overdrive until the 45° right-side flank aligns with team engage (1.2s pre-checkpoint window) to maximize chain eliminations.`;
+      contextualNote = `Midtown Hexakill guidance (${safeTimestamp}): Hold Gamma Overdrive until the 45° right-side flank aligns with team engage (1.2s pre-checkpoint window) to maximize chain eliminations.`;
     } else if (normalizedEvent.includes("gap jump")) {
-      contextualNote = `Movement telemetry (${timestamp}): Right-side choke bypass cleared cleanly—chain horizontal dash immediately on apex landing to shave ~180ms off rotation time.`;
+      contextualNote = `Movement telemetry (${safeTimestamp}): Right-side choke bypass cleared cleanly—chain horizontal dash immediately on apex landing to shave ~180ms off rotation time.`;
     } else if (normalizedEvent.includes("neural") || normalizedEvent.includes("audio")) {
-      contextualNote = `Latency diagnostic (${timestamp}): Input latency spiked past 12ms during peak particle load. Lock console output to 120Hz VRR and purge background capture buffers.`;
+      contextualNote = `Latency diagnostic (${safeTimestamp}): Input latency spiked past 12ms during peak particle load. Lock console output to 120Hz VRR and purge background capture buffers.`;
+    } else if (normalizedEvent.includes("lore")) {
+      contextualNote = `Lore Extraction (${safeTimestamp}): Objective text captured cleanly—bookmark this split before resuming combat rotation.`;
     } else if (normalizedEvent.includes("cb2077") || normalizedEvent.includes("crash")) {
-      contextualNote = `CB2077-001 incident (${timestamp}): Mirror reflection tear isolated to Kabayan PISCES bridge. Purge Photo Mode cache and disable Quick Resume for Cyberpunk 2077.`;
+      contextualNote = `CB2077-001 incident (${safeTimestamp}): Mirror reflection tear isolated to Kabayan PISCES bridge. Purge Photo Mode cache and disable Quick Resume for Cyberpunk 2077.`;
+    }
+
+    const ai = getGeminiClient();
+    if (ai && (trimmedQuery || (!normalizedEvent.includes("cb2077") && !normalizedEvent.includes("hexakill")))) {
+      try {
+        const prompt = [
+          `Active VOD Marker: ${safeEventType} at ${safeTimestamp}`,
+          safeDescription ? `Marker Context: ${safeDescription}` : "",
+          trimmedQuery ? `Player Question: ${trimmedQuery}` : "Provide a concise, actionable coaching takeaway for this moment."
+        ].filter(Boolean).join("\n");
+
+        const interaction = await ai.interactions.create({
+          model: "gemini-helium",
+          input: prompt,
+          system_instruction:
+            "You are Buddy Sensei, a sharp competitive gaming coach reviewing a single VOD marker. Reply in 2 concise, practical sentences with concrete adjustments grounded only in the provided marker context and question.",
+          store: false
+        });
+        const aiNote = interaction.output_text?.trim();
+        if (aiNote) {
+          contextualNote = aiNote.slice(0, 600);
+          source = "gemini";
+        }
+      } catch (err) {
+        console.warn("Clinic coach Gemini fallback triggered:", err instanceof Error ? err.message : err);
+      }
     }
 
     res.json({
       success: true,
-      timestamp,
+      timestamp: safeTimestamp,
+      eventType: safeEventType,
+      source,
       analysis: {
         incidentId: "CB2077-001",
         scene: "Brain Wash Kabayan PISCES (Night City Bridge)",
@@ -2152,8 +2329,8 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
 
   // 16. Gemini ShortMetadata Generator (mirrors xcg_clip_pipeline.py ShortMetadata schema)
   app.post("/api/twitch/generate-short-metadata", async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
+    const ai = getGeminiClient();
+    if (!ai) {
       return res.status(503).json({
         error: "GEMINI_API_KEY is not configured on the server. Add it in Secrets to generate Shorts metadata automatically.",
       });
@@ -2164,7 +2341,6 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
     const notes = String(req.body?.notes || "").trim().slice(0, 800);
 
     try {
-      const ai = new GoogleGenAI({ apiKey });
       const prompt = [
         `Generate YouTube Shorts metadata for the gaming channel XCentricG (XCG).`,
         `Detected game folder: "${game}".`,
@@ -2178,16 +2354,29 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
         .filter(Boolean)
         .join("\n");
 
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.7,
+      const interaction = await ai.interactions.create({
+        model: "gemini-3.5-flash-lite",
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              description: { type: "string" },
+              tags: {
+                type: "array",
+                items: { type: "string" },
+              },
+            },
+            required: ["title", "description", "tags"],
+          },
         },
       });
 
-      const rawText = (response.text || "").trim();
+      const rawText = (interaction.output_text || "{}").trim();
       const parsed = JSON.parse(rawText) as {
         title?: string;
         description?: string;
@@ -2206,13 +2395,534 @@ Be concise, tactical, sharp, and provide actionable bullet points and timestamps
         : [game.replace(/\s+/g, ""), "XCentricG", "Gaming", "Highlights", "Shorts"];
 
       res.json({
-        model: "gemini-2.5-flash",
+        model: "gemini-3.5-flash-lite",
         metadata: { title, description, tags },
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to synthesize metadata with Gemini.";
       res.status(502).json({ error: msg });
     }
+  });
+
+  // 16b. YouTube Upload Gamer Interests Auto-Ingestion
+  interface IngestedGameInterest {
+    title: string;
+    genre: string;
+    videoCount: number;
+    totalViews: number;
+    confidence: "High" | "Medium" | "Low";
+    topics: string[];
+    matchedVideoIds: string[];
+  }
+
+  interface IngestedGenreShare {
+    name: string;
+    sharePercent: number;
+    videoCount: number;
+  }
+
+  interface IngestedTopicInterest {
+    label: string;
+    count: number;
+  }
+
+  interface IngestedGamerInterests {
+    channelTitle: string;
+    summary: string;
+    source: "gemini" | "metadata" | "none";
+    analyzedVideosCount: number;
+    shortsRatio: number;
+    games: IngestedGameInterest[];
+    genres: IngestedGenreShare[];
+    topics: IngestedTopicInterest[];
+    updatedAt: string;
+  }
+
+  interface SanitizedUploadItem {
+    id: string;
+    title: string;
+    description: string;
+    tags: string[];
+    categoryId: string;
+    viewCount: number;
+    isShort: boolean;
+    publishedAt: string;
+  }
+
+  let latestYouTubeInterests: IngestedGamerInterests | null = null;
+
+  const KNOWN_GAME_CATALOG: Array<{ title: string; genre: string; patterns: RegExp[] }> = [
+    { title: "Marvel Rivals", genre: "Hero Shooter", patterns: [/\bmarvel\s*rivals\b/i, /\bmrivals\b/i] },
+    { title: "Valorant", genre: "Tactical FPS", patterns: [/\bvalorant\b/i] },
+    { title: "Counter-Strike 2", genre: "Tactical FPS", patterns: [/\bcounter[\s-]*strike\s*2?\b/i, /\bcs2\b/i, /\bcsgo\b/i] },
+    { title: "Apex Legends", genre: "Battle Royale", patterns: [/\bapex\s*legends\b/i, /\bapex\b/i] },
+    { title: "Fortnite", genre: "Battle Royale", patterns: [/\bfortnite\b/i] },
+    { title: "Call of Duty: Warzone", genre: "Battle Royale", patterns: [/\bwarzone\b/i, /\bcall\s*of\s*duty\b/i, /\bblack\s*ops\s*6?\b/i, /\bmodern\s*warfare\b/i, /\bcod\b/i] },
+    { title: "Overwatch 2", genre: "Hero Shooter", patterns: [/\boverwatch\s*2?\b/i, /\bow2\b/i] },
+    { title: "League of Legends", genre: "MOBA", patterns: [/\bleague\s*of\s*legends\b/i, /\blol\b/i] },
+    { title: "Rocket League", genre: "Sports / Racing", patterns: [/\brocket\s*league\b/i] },
+    { title: "Forza Horizon 5", genre: "Racing", patterns: [/\bforza\s*horizon\s*5?\b/i, /\bforza\s*motorsport\b/i, /\bforza\b/i, /\bfh5\b/i] },
+    { title: "Gran Turismo 7", genre: "Racing", patterns: [/\bgran\s*turismo\s*7?\b/i, /\bgt7\b/i] },
+    { title: "F1 24", genre: "Racing", patterns: [/\bf1\s*2[0-9]\b/i] },
+    { title: "Cyberpunk 2077", genre: "Action RPG", patterns: [/\bcyberpunk\s*2077\b/i, /\bcyberpunk\b/i, /\bcb2077\b/i, /\bphantom\s*liberty\b/i] },
+    { title: "Kingdom Come: Deliverance", genre: "Action RPG", patterns: [/\bkingdom\s*come(?::?\s*deliverance)?\s*2?\b/i, /\bkcd2?\b/i] },
+    { title: "Elden Ring", genre: "Soulslike RPG", patterns: [/\belden\s*ring\b/i, /\bshadow\s*of\s*the\s*erdtree\b/i] },
+    { title: "Dark Souls III", genre: "Soulslike RPG", patterns: [/\bdark\s*souls\b/i] },
+    { title: "Bloodborne", genre: "Soulslike RPG", patterns: [/\bbloodborne\b/i] },
+    { title: "Sekiro", genre: "Action RPG", patterns: [/\bsekiro\b/i] },
+    { title: "Black Myth: Wukong", genre: "Action RPG", patterns: [/\bblack\s*myth\b/i, /\bwukong\b/i] },
+    { title: "Baldur's Gate 3", genre: "CRPG", patterns: [/\bbaldur'?s\s*gate\s*3?\b/i, /\bbg3\b/i] },
+    { title: "The Witcher 3", genre: "Action RPG", patterns: [/\bwitcher\s*3?\b/i] },
+    { title: "Skyrim", genre: "Action RPG", patterns: [/\bskyrim\b/i, /\belder\s*scrolls\b/i] },
+    { title: "Fallout 4", genre: "Action RPG", patterns: [/\bfallout\b/i] },
+    { title: "Starfield", genre: "Action RPG", patterns: [/\bstarfield\b/i] },
+    { title: "Dishonored 2", genre: "Stealth / Immersive Sim", patterns: [/\bdishonored\s*2?\b/i] },
+    { title: "Hitman", genre: "Stealth / Immersive Sim", patterns: [/\bhitman\b/i] },
+    { title: "Metal Gear Solid", genre: "Stealth / Action", patterns: [/\bmetal\s*gear\b/i, /\bmgs\b/i] },
+    { title: "Grand Theft Auto V", genre: "Open World Action", patterns: [/\bgta\s*(?:v|5|online|6|vi)\b/i, /\bgrand\s*theft\s*auto\b/i] },
+    { title: "Red Dead Redemption 2", genre: "Open World Action", patterns: [/\bred\s*dead\b/i, /\brdr2\b/i] },
+    { title: "Minecraft", genre: "Sandbox", patterns: [/\bminecraft\b/i] },
+    { title: "Helldivers 2", genre: "Co-op Shooter", patterns: [/\bhelldivers\s*2?\b/i] },
+    { title: "Destiny 2", genre: "Looter Shooter", patterns: [/\bdestiny\s*2?\b/i] },
+    { title: "Halo Infinite", genre: "FPS", patterns: [/\bhalo\b/i] },
+    { title: "Rainbow Six Siege", genre: "Tactical FPS", patterns: [/\brainbow\s*six\b/i, /\br6\s*siege\b/i] },
+    { title: "PUBG", genre: "Battle Royale", patterns: [/\bpubg\b/i] },
+    { title: "Escape from Tarkov", genre: "Extraction Shooter", patterns: [/\btarkov\b/i] },
+    { title: "Path of Exile 2", genre: "ARPG", patterns: [/\bpath\s*of\s*exile\s*2?\b/i, /\bpoe2?\b/i] },
+    { title: "Diablo IV", genre: "ARPG", patterns: [/\bdiablo\s*(?:iv|4)?\b/i] },
+    { title: "EA Sports FC", genre: "Sports", patterns: [/\bfc\s*2[456]\b/i, /\bfifa\b/i] },
+    { title: "NBA 2K", genre: "Sports", patterns: [/\bnba\s*2k\b/i] },
+    { title: "Monster Hunter", genre: "Action RPG", patterns: [/\bmonster\s*hunter\b/i] },
+    { title: "God of War", genre: "Action Adventure", patterns: [/\bgod\s*of\s*war\b/i] },
+    { title: "Ghost of Tsushima", genre: "Action Adventure", patterns: [/\bghost\s*of\s*tsushima\b/i] },
+    { title: "The Last of Us", genre: "Action Adventure", patterns: [/\blast\s*of\s*us\b/i] },
+    { title: "Spider-Man 2", genre: "Action Adventure", patterns: [/\bspider[\s-]*man\b/i] },
+    { title: "Zelda", genre: "Action Adventure", patterns: [/\bzelda\b/i, /\btears\s*of\s*the\s*kingdom\b/i, /\bbreath\s*of\s*the\s*wild\b/i] },
+    { title: "Hollow Knight", genre: "Indie / Metroidvania", patterns: [/\bhollow\s*knight\b/i] },
+    { title: "Hades", genre: "Roguelike", patterns: [/\bhades\s*2?\b/i] },
+    { title: "Warframe", genre: "Looter Shooter", patterns: [/\bwarframe\b/i] },
+    { title: "Rust", genre: "Survival", patterns: [/\brust\b/i] },
+    { title: "DayZ", genre: "Survival", patterns: [/\bdayz\b/i] },
+    { title: "Palworld", genre: "Survival", patterns: [/\bpalworld\b/i] },
+    { title: "Terraria", genre: "Sandbox", patterns: [/\bterraria\b/i] },
+    { title: "Dota 2", genre: "MOBA", patterns: [/\bdota\s*2?\b/i] },
+    { title: "Dead by Daylight", genre: "Horror", patterns: [/\bdead\s*by\s*daylight\b/i, /\bdbd\b/i] },
+    { title: "Resident Evil", genre: "Horror", patterns: [/\bresident\s*evil\b/i] },
+    { title: "Street Fighter 6", genre: "Fighting", patterns: [/\bstreet\s*fighter\b/i, /\bsf6\b/i] },
+    { title: "Tekken 8", genre: "Fighting", patterns: [/\btekken\s*8?\b/i] },
+    { title: "Assassin's Creed", genre: "Action Adventure", patterns: [/\bassassin'?s\s*creed\b/i] },
+    { title: "No Man's Sky", genre: "Exploration / Survival", patterns: [/\bno\s*man'?s\s*sky\b/i] },
+    { title: "Stardew Valley", genre: "Simulation", patterns: [/\bstardew\s*valley\b/i] },
+    { title: "Sim Racing", genre: "Racing", patterns: [/\bsim\s*racing\b/i, /\biracing\b/i, /\bassetto\s*corsa\b/i] },
+  ];
+
+  const TOPIC_STOPWORDS = new Set([
+    "shorts", "short", "youtube", "video", "videos", "gaming", "gameplay", "game", "games",
+    "clip", "clips", "live", "stream", "streaming", "twitch", "ps5", "xbox", "pc", "4k",
+    "60fps", "hd", "part", "ep", "episode", "new", "best", "top", "viral", "fyp", "trending",
+    "subscribe", "follow", "like", "comment", "share", "official", "full", "the", "and",
+  ]);
+
+  function normalizeTopicLabel(raw: string): string {
+    return raw
+      .replace(/^#+/, "")
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 32);
+  }
+
+  function extractHashtags(text: string): string[] {
+    const matches = text.match(/#[a-zA-Z0-9_]{2,28}/g) || [];
+    return matches.map((m) => m.slice(1));
+  }
+
+  function analyzeYouTubeInterestsDeterministic(
+    channelTitle: string,
+    videos: SanitizedUploadItem[]
+  ): IngestedGamerInterests {
+    const shortsCount = videos.filter((v) => v.isShort).length;
+    const shortsRatio = videos.length > 0 ? Math.round((shortsCount / videos.length) * 100) : 0;
+
+    const gameMap = new Map<
+      string,
+      { genre: string; videoIds: Set<string>; totalViews: number; topicCounts: Map<string, number> }
+    >();
+    const topicCounts = new Map<string, number>();
+
+    for (const video of videos) {
+      const combined = `${video.title}\n${video.description}\n${video.tags.join(" ")}`;
+      const videoTopicsRaw = [...video.tags, ...extractHashtags(`${video.title} ${video.description}`)];
+      const videoTopics = new Set<string>();
+
+      for (const raw of videoTopicsRaw) {
+        const cleaned = normalizeTopicLabel(raw);
+        const lower = cleaned.toLowerCase();
+        if (cleaned.length < 3 || TOPIC_STOPWORDS.has(lower)) continue;
+        if (channelTitle && lower === channelTitle.toLowerCase().trim()) continue;
+        videoTopics.add(cleaned);
+        topicCounts.set(cleaned, (topicCounts.get(cleaned) || 0) + 1);
+      }
+
+      for (const entry of KNOWN_GAME_CATALOG) {
+        if (entry.patterns.some((re) => re.test(combined))) {
+          let record = gameMap.get(entry.title);
+          if (!record) {
+            record = {
+              genre: entry.genre,
+              videoIds: new Set<string>(),
+              totalViews: 0,
+              topicCounts: new Map<string, number>(),
+            };
+            gameMap.set(entry.title, record);
+          }
+          if (!record.videoIds.has(video.id)) {
+            record.videoIds.add(video.id);
+            record.totalViews += video.viewCount;
+          }
+          for (const t of videoTopics) {
+            if (!t.toLowerCase().includes(entry.title.toLowerCase())) {
+              record.topicCounts.set(t, (record.topicCounts.get(t) || 0) + 1);
+            }
+          }
+        }
+      }
+    }
+
+    const games: IngestedGameInterest[] = Array.from(gameMap.entries())
+      .map(([title, rec]) => {
+        const count = rec.videoIds.size;
+        const confidence: "High" | "Medium" | "Low" =
+          count >= 3 ? "High" : count === 2 ? "Medium" : "Low";
+        const topTopics = Array.from(rec.topicCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 4)
+          .map(([label]) => label);
+        return {
+          title,
+          genre: rec.genre,
+          videoCount: count,
+          totalViews: rec.totalViews,
+          confidence,
+          topics: topTopics,
+          matchedVideoIds: Array.from(rec.videoIds),
+        };
+      })
+      .sort((a, b) => b.videoCount - a.videoCount || b.totalViews - a.totalViews)
+      .slice(0, 12);
+
+    const genreCounts = new Map<string, number>();
+    let totalGenreHits = 0;
+    for (const game of games) {
+      genreCounts.set(game.genre, (genreCounts.get(game.genre) || 0) + game.videoCount);
+      totalGenreHits += game.videoCount;
+    }
+
+    const genres: IngestedGenreShare[] = Array.from(genreCounts.entries())
+      .map(([name, videoCount]) => ({
+        name,
+        videoCount,
+        sharePercent: totalGenreHits > 0 ? Math.round((videoCount / totalGenreHits) * 100) : 0,
+      }))
+      .sort((a, b) => b.videoCount - a.videoCount)
+      .slice(0, 8);
+
+    const topics: IngestedTopicInterest[] = Array.from(topicCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([label, count]) => ({ label, count }));
+
+    let summary: string;
+    if (games.length > 0) {
+      const topNames = games.slice(0, 3).map((g) => g.title).join(", ");
+      const primaryGenre = genres[0]?.name || "Gaming";
+      const formatNote =
+        shortsRatio >= 65
+          ? `primarily short-form clips (${shortsRatio}% Shorts)`
+          : shortsRatio <= 25
+            ? `mostly long-form gameplay (${100 - shortsRatio}% standard videos)`
+            : `a balanced mix of Shorts (${shortsRatio}%) and long-form uploads`;
+      summary = `Based on ${videos.length} real upload${videos.length === 1 ? "" : "s"}, this channel leans into ${primaryGenre} content featuring ${topNames}, delivered as ${formatNote}.`;
+    } else if (topics.length > 0) {
+      summary = `Analyzed ${videos.length} upload${videos.length === 1 ? "" : "s"}. No specific game titles were explicitly recognized, but recurring tags and hashtags center on ${topics.slice(0, 4).map((t) => t.label).join(", ")}.`;
+    } else {
+      summary = `Analyzed ${videos.length} upload${videos.length === 1 ? "" : "s"}, but titles, descriptions, and tags did not include recognizable game titles yet.`;
+    }
+
+    return {
+      channelTitle,
+      summary,
+      source: "metadata",
+      analyzedVideosCount: videos.length,
+      shortsRatio,
+      games,
+      genres,
+      topics,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  app.get("/api/youtube/interests", (_req, res) => {
+    res.json({ interests: latestYouTubeInterests });
+  });
+
+  app.post("/api/youtube/ingest-interests", async (req, res) => {
+    const channelTitle =
+      typeof req.body?.channelTitle === "string"
+        ? req.body.channelTitle.trim().slice(0, 120)
+        : "Linked Channel";
+    const rawVideos = Array.isArray(req.body?.videos) ? req.body.videos : null;
+    if (!rawVideos) {
+      return res.status(400).json({ error: "videos array is required." });
+    }
+
+    const videos: SanitizedUploadItem[] = rawVideos
+      .slice(0, 50)
+      .filter((v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+      .map((v, idx) => ({
+        id: typeof v.id === "string" && v.id.trim() ? v.id.trim().slice(0, 64) : `vid_${idx}`,
+        title: typeof v.title === "string" ? v.title.trim().slice(0, 160) : "",
+        description: typeof v.description === "string" ? v.description.trim().slice(0, 300) : "",
+        tags: Array.isArray(v.tags)
+          ? v.tags
+              .map((t) => (typeof t === "string" ? t.trim().slice(0, 40) : ""))
+              .filter(Boolean)
+              .slice(0, 15)
+          : [],
+        categoryId: typeof v.categoryId === "string" ? v.categoryId.trim().slice(0, 16) : "",
+        viewCount: Number.isFinite(Number(v.viewCount)) && Number(v.viewCount) >= 0 ? Math.round(Number(v.viewCount)) : 0,
+        isShort: Boolean(v.isShort),
+        publishedAt: typeof v.publishedAt === "string" ? v.publishedAt.trim().slice(0, 40) : "",
+      }))
+      .filter((v) => v.title.length > 0 || v.tags.length > 0 || v.description.length > 0);
+
+    if (videos.length === 0) {
+      const emptyProfile: IngestedGamerInterests = {
+        channelTitle,
+        summary: "No uploaded videos found to analyze yet.",
+        source: "none",
+        analyzedVideosCount: 0,
+        shortsRatio: 0,
+        games: [],
+        genres: [],
+        topics: [],
+        updatedAt: new Date().toISOString(),
+      };
+      latestYouTubeInterests = emptyProfile;
+      return res.json({ success: true, interests: emptyProfile });
+    }
+
+    const shortsCount = videos.filter((v) => v.isShort).length;
+    const shortsRatio = Math.round((shortsCount / videos.length) * 100);
+    const videoById = new Map(videos.map((v) => [v.id, v]));
+
+    const ai = getGeminiClient();
+    if (ai) {
+      try {
+        const compactVideos = videos.map((v) => ({
+          id: v.id,
+          title: v.title,
+          tags: v.tags,
+          description: v.description.slice(0, 180),
+          categoryId: v.categoryId,
+          viewCount: v.viewCount,
+          isShort: v.isShort,
+        }));
+
+        const prompt = [
+          `Analyze these real YouTube uploads from channel "${channelTitle}" to infer the creator's gamer interests.`,
+          `Rules:`,
+          `- ONLY include games, genres, and topics directly supported by the provided video titles, descriptions, or tags. Never invent or hallucinate games that are not mentioned or strongly implied by the upload metadata.`,
+          `- If no specific video games are present, return an empty "games" array and still summarize the real topics.`,
+          `- For each game, include the exact matching video IDs from the input in "matchedVideoIds".`,
+          `- Keep "summary" concise (1-2 plain-English sentences).`,
+          `- Return ONLY valid JSON with this exact shape:`,
+          `{`,
+          `  "summary": string,`,
+          `  "games": [{ "title": string, "genre": string, "confidence": "High" | "Medium" | "Low", "topics": string[], "matchedVideoIds": string[] }],`,
+          `  "genres": [{ "name": string, "videoCount": number }],`,
+          `  "topics": [{ "label": string, "count": number }]`,
+          `}`,
+          ``,
+          `Uploads JSON:`,
+          JSON.stringify(compactVideos),
+        ].join("\n");
+
+        const interaction = await ai.interactions.create({
+          model: "gemini-3.5-flash-lite",
+          input: prompt,
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                summary: { type: "string" },
+                games: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      title: { type: "string" },
+                      genre: { type: "string" },
+                      confidence: { type: "string", enum: ["High", "Medium", "Low"] },
+                      topics: { type: "array", items: { type: "string" } },
+                      matchedVideoIds: { type: "array", items: { type: "string" } },
+                    },
+                    required: ["title", "genre", "confidence", "topics", "matchedVideoIds"],
+                  },
+                },
+                genres: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      videoCount: { type: "integer" },
+                    },
+                    required: ["name", "videoCount"],
+                  },
+                },
+                topics: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      label: { type: "string" },
+                      count: { type: "integer" },
+                    },
+                    required: ["label", "count"],
+                  },
+                },
+              },
+              required: ["summary", "games", "genres", "topics"],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((interaction.output_text || "{}").trim()) as {
+          summary?: unknown;
+          games?: unknown[];
+          genres?: unknown[];
+          topics?: unknown[];
+        };
+
+        const games: IngestedGameInterest[] = (Array.isArray(parsed.games) ? parsed.games : [])
+          .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+          .map((g) => {
+            const title = typeof g.title === "string" ? g.title.trim().slice(0, 80) : "";
+            const genre = typeof g.genre === "string" && g.genre.trim() ? g.genre.trim().slice(0, 40) : "Gaming";
+            const matchedIds = Array.isArray(g.matchedVideoIds)
+              ? Array.from(
+                  new Set(
+                    g.matchedVideoIds
+                      .map((id) => (typeof id === "string" ? id.trim() : ""))
+                      .filter((id) => videoById.has(id))
+                  )
+                )
+              : [];
+            const totalViews = matchedIds.reduce((sum, id) => sum + (videoById.get(id)?.viewCount || 0), 0);
+            const rawConf = typeof g.confidence === "string" ? g.confidence : "";
+            const confidence: "High" | "Medium" | "Low" =
+              rawConf === "High" || rawConf === "Medium" || rawConf === "Low"
+                ? rawConf
+                : matchedIds.length >= 3
+                  ? "High"
+                  : matchedIds.length === 2
+                    ? "Medium"
+                    : "Low";
+            const topics = Array.isArray(g.topics)
+              ? g.topics
+                  .map((t) => (typeof t === "string" ? normalizeTopicLabel(t) : ""))
+                  .filter(Boolean)
+                  .slice(0, 4)
+              : [];
+            return {
+              title,
+              genre,
+              videoCount: matchedIds.length,
+              totalViews,
+              confidence,
+              topics,
+              matchedVideoIds: matchedIds,
+            };
+          })
+          .filter((g) => g.title.length > 0 && g.videoCount > 0)
+          .sort((a, b) => b.videoCount - a.videoCount || b.totalViews - a.totalViews)
+          .slice(0, 12);
+
+        const rawGenres = (Array.isArray(parsed.genres) ? parsed.genres : [])
+          .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+          .map((g) => ({
+            name: typeof g.name === "string" ? g.name.trim().slice(0, 40) : "",
+            videoCount: Math.max(0, Math.round(Number(g.videoCount) || 0)),
+          }))
+          .filter((g) => g.name.length > 0 && g.videoCount > 0)
+          .slice(0, 8);
+
+        const genreTotal = rawGenres.reduce((sum, g) => sum + g.videoCount, 0);
+        const genres: IngestedGenreShare[] =
+          rawGenres.length > 0
+            ? rawGenres.map((g) => ({
+                name: g.name,
+                videoCount: g.videoCount,
+                sharePercent: genreTotal > 0 ? Math.round((g.videoCount / genreTotal) * 100) : 0,
+              }))
+            : (() => {
+                const map = new Map<string, number>();
+                for (const game of games) {
+                  map.set(game.genre, (map.get(game.genre) || 0) + game.videoCount);
+                }
+                const total = Array.from(map.values()).reduce((s, n) => s + n, 0);
+                return Array.from(map.entries())
+                  .map(([name, videoCount]) => ({
+                    name,
+                    videoCount,
+                    sharePercent: total > 0 ? Math.round((videoCount / total) * 100) : 0,
+                  }))
+                  .sort((a, b) => b.videoCount - a.videoCount)
+                  .slice(0, 8);
+              })();
+
+        const topics: IngestedTopicInterest[] = (Array.isArray(parsed.topics) ? parsed.topics : [])
+          .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
+          .map((t) => ({
+            label: typeof t.label === "string" ? normalizeTopicLabel(t.label) : "",
+            count: Math.max(1, Math.round(Number(t.count) || 1)),
+          }))
+          .filter((t) => t.label.length > 0)
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 12);
+
+        const summary =
+          typeof parsed.summary === "string" && parsed.summary.trim()
+            ? parsed.summary.trim().slice(0, 400)
+            : games.length > 0
+              ? `Analyzed ${videos.length} uploads; primary interests center on ${games.slice(0, 3).map((g) => g.title).join(", ")}.`
+              : `Analyzed ${videos.length} uploads from ${channelTitle}.`;
+
+        const profile: IngestedGamerInterests = {
+          channelTitle,
+          summary,
+          source: "gemini",
+          analyzedVideosCount: videos.length,
+          shortsRatio,
+          games,
+          genres,
+          topics,
+          updatedAt: new Date().toISOString(),
+        };
+        latestYouTubeInterests = profile;
+        return res.json({ success: true, interests: profile });
+      } catch (err) {
+        console.warn("[Aetherium] Gemini YouTube interest ingestion fallback:", err instanceof Error ? err.message : err);
+      }
+    }
+
+    const fallbackProfile = analyzeYouTubeInterestsDeterministic(channelTitle, videos);
+    latestYouTubeInterests = fallbackProfile;
+    res.json({ success: true, interests: fallbackProfile });
   });
 
   // 17. Parameterized Cloudflare Worker & Windows Task Scheduler Export Bundle

@@ -61,7 +61,7 @@ service cloud.firestore {
 
     function isValidTask(data) {
       return data.keys().hasAll(['id', 'userId', 'title', 'priority', 'game', 'progress', 'timeSpent', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'userId', 'title', 'priority', 'game', 'progress', 'timeSpent', 'goalId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'priority', 'game', 'progress', 'timeSpent', 'goalId', 'subTasks', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.userId)
         && data.title is string && data.title.size() > 0 && data.title.size() <= 200
@@ -70,6 +70,18 @@ service cloud.firestore {
         && data.progress is int && data.progress >= 0 && data.progress <= 100
         && data.timeSpent is int && data.timeSpent >= 0 && data.timeSpent <= 10000000
         && (!('goalId' in data) || isValidId(data.goalId))
+        && (!('subTasks' in data) || (
+          data.subTasks is list
+          && data.subTasks.size() <= 30
+          && (data.subTasks.size() == 0 || (
+            data.subTasks[0] is map
+            && data.subTasks[0].keys().hasAll(['id', 'title', 'completed'])
+            && data.subTasks[0].keys().hasOnly(['id', 'title', 'completed'])
+            && isValidId(data.subTasks[0].id)
+            && data.subTasks[0].title is string && data.subTasks[0].title.size() > 0 && data.subTasks[0].title.size() <= 160
+            && data.subTasks[0].completed is bool
+          ))
+        ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -92,13 +104,15 @@ service cloud.firestore {
 
     function isValidClinicMarker(data) {
       return data.keys().hasAll(['id', 'userId', 'type', 'timestamp', 'confidence', 'description', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userId', 'type', 'timestamp', 'confidence', 'description', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'type', 'timestamp', 'confidence', 'description', 'author', 'category', 'createdAt'])
         && isValidId(data.id)
         && isValidId(data.userId)
         && data.type is string && data.type.size() > 0 && data.type.size() <= 200
         && data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 50
         && (data.confidence is float || data.confidence is int) && data.confidence >= 0 && data.confidence <= 1
         && data.description is string && data.description.size() <= 1000
+        && (!('author' in data) || (data.author is string && data.author.size() > 0 && data.author.size() <= 100))
+        && (!('category' in data) || data.category in ['cooldown', 'crosshair', 'positioning', 'comms', 'audio_sync'])
         && data.createdAt is timestamp;
     }
 
@@ -394,6 +408,8 @@ service cloud.firestore {
           (existing().progress != 100 && (
             incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'timeSpent', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['subTasks', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['subTasks', 'progress', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'priority', 'game', 'progress', 'timeSpent', 'updatedAt'])
           ))
         );
@@ -446,7 +462,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'timestamp', 'confidence', 'description']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'timestamp', 'confidence', 'description', 'author', 'category']);
       allow delete: if isVerifiedUser()
         && isValidId(markerId)
         && existing().userId == request.auth.uid;
@@ -506,7 +522,10 @@ service cloud.firestore {
     }
 
     match /clients/{clientId} {
-      allow get: if isSignedIn() && isValidId(clientId) && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(clientId) && (
+        (resource == null && clientId == 'self_' + request.auth.uid) ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isVerifiedUser()
         && isValidId(clientId)

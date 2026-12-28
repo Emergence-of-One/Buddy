@@ -246,6 +246,12 @@ export interface TrainingGoal {
   progress: number;
 }
 
+export interface TaskSubTask {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
 export interface TrainingTaskWithGoal {
   id: string;
   title: string;
@@ -254,6 +260,7 @@ export interface TrainingTaskWithGoal {
   progress: number;
   timeSpent?: number;
   goalId?: string; // Task -> Goal bidirectional link
+  subTasks?: TaskSubTask[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -270,6 +277,7 @@ export type TaskGoalAction =
   | { type: 'TOGGLE_TASK_SELECTION'; taskId: string }
   | { type: 'CLEAR_SELECTION' }
   | { type: 'UPDATE_TASK_PROGRESS'; taskId: string; progress: number }
+  | { type: 'UPDATE_TASK_SUBTASKS'; taskId: string; subTasks: TaskSubTask[]; progress?: number }
   | { type: 'ADD_TASK'; task: TrainingTaskWithGoal }
   | { type: 'ADD_GOAL'; goal: TrainingGoal };
 
@@ -439,6 +447,8 @@ export interface TrainingTask {
   game: string;
   progress: number;
   timeSpent?: number;
+  goalId?: string;
+  subTasks?: TaskSubTask[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }

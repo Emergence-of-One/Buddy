@@ -1,7 +1,15 @@
-import type { AppSettings } from '../types';
+import type { AppSettings, Tab } from '../types';
 
 export type AppAlertCategory = 'system' | 'task' | 'anomaly' | 'twitch' | 'info';
 export type AppAlertSeverity = 'info' | 'success' | 'warning' | 'error';
+export type AlertActionModal = 'drive_export' | 'settings_notifications' | 'anomaly';
+
+export interface AlertTarget {
+  tab?: Tab;
+  modal?: AlertActionModal;
+  anomalyId?: string;
+  label?: string;
+}
 
 export interface AppAlert {
   id: string;
@@ -12,6 +20,7 @@ export interface AppAlert {
   timestampIso: string;
   read: boolean;
   source?: string;
+  target?: AlertTarget;
 }
 
 export interface NotifyOptions {
@@ -20,6 +29,7 @@ export interface NotifyOptions {
   severity?: AppAlertSeverity;
   source?: string;
   forceToast?: boolean;
+  target?: AlertTarget;
 }
 
 export const ALERTS_STORAGE_KEY = 'buddy_app_notifications_v1';
@@ -65,6 +75,75 @@ export function defaultTitleForCategory(category: AppAlertCategory, severity: Ap
     default:
       return 'Notification';
   }
+}
+
+export function inferAlertTarget(
+  message: string,
+  category: AppAlertCategory,
+  source?: string
+): AlertTarget | undefined {
+  const lower = message.toLowerCase();
+  const srcLower = (source || '').toLowerCase();
+
+  if (srcLower === 'alert test' || /notification settings|alert settings/.test(lower)) {
+    return { modal: 'settings_notifications', label: 'Alert Settings' };
+  }
+  if (/auto-enroll|enrolled .* in clientbase|clientbase|athlete/.test(lower)) {
+    return { tab: 'clientbase', label: 'Open ClientBase' };
+  }
+  if (/export preset|automated drive sync|csv backup|google drive|drive export|drive connection/.test(lower)) {
+    return { tab: 'drive', label: 'Open Google Drive' };
+  }
+  if (/cross-post|crosspost/.test(lower)) {
+    return { tab: 'crosspost', label: 'Open Cross-Post' };
+  }
+  if (/youtube|playlist|interest/.test(lower) || srcLower === 'youtube') {
+    return { tab: 'youtube', label: 'Open YouTube' };
+  }
+  if (/twitch|chronicle|discord|xcentricg|promoted|clip|short/.test(lower) || srcLower === 'twitch') {
+    return { tab: 'twitch', label: 'Open Twitch' };
+  }
+  if (/clinic|marker|vod/.test(lower)) {
+    return { tab: 'clinic', label: 'Open The Clinic' };
+  }
+  if (/anomal|threat|remediat|resolved:|diagnostics/.test(lower)) {
+    return { tab: 'anomalies', label: 'View Anomalies' };
+  }
+  if (/task|goal|locker|drill/.test(lower)) {
+    return { tab: 'locker', label: 'Open Locker Room' };
+  }
+  if (/invite|skill issue|sensei pass/.test(lower)) {
+    return { tab: 'invites', label: 'Open Skill Issue' };
+  }
+  if (/guide|tip/.test(lower)) {
+    return { tab: 'guides', label: 'Open Guides' };
+  }
+  if (/rig|hardware|fps/.test(lower)) {
+    return { tab: 'rig', label: 'Open Rig Optimizer' };
+  }
+  if (/session telemetry/.test(lower)) {
+    return { tab: 'dashboard', label: 'Open Dashboard' };
+  }
+  if (srcLower === 'google drive') {
+    return { tab: 'drive', label: 'Open Google Drive' };
+  }
+
+  switch (category) {
+    case 'anomaly':
+      return { tab: 'anomalies', label: 'View Anomalies' };
+    case 'twitch':
+      return { tab: 'twitch', label: 'Open Twitch' };
+    case 'task':
+      return { tab: 'locker', label: 'Open Locker Room' };
+    case 'system':
+      return { tab: 'dashboard', label: 'Open Dashboard' };
+    default:
+      return undefined;
+  }
+}
+
+export function resolveAlertTarget(alert: AppAlert): AlertTarget | undefined {
+  return alert.target ?? inferAlertTarget(alert.message, alert.category, alert.source);
 }
 
 export function isCategoryEnabled(settings: AppSettings, category: AppAlertCategory): boolean {

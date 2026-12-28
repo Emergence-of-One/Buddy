@@ -1,9 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { 
-  GitBranch, Server, Cpu, Zap, Activity, Shield, Terminal,
-  Film, Users, Share2, ArrowRight, Gauge, CheckCircle2
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Film,
+  Mic,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Terminal,
+  Plus
 } from 'lucide-react';
 import { Tab } from '../types';
+import { AddGameModal } from './AddGameModal';
+import heroStudioImg from '../assets/images/hero_coaching_studio_1798317006153.jpg';
+import vodClinicImg from '../assets/images/capability_vod_clinic_1798317005784.jpg';
+import broadcastStudioImg from '../assets/images/capability_broadcast_studio_1798317007098.jpg';
 
 interface LandingTabProps {
   onNavigate: (tab: Tab) => void;
@@ -30,253 +41,674 @@ interface StackStatus {
   };
 }
 
-export const LandingTab: React.FC<LandingTabProps> = ({ onNavigate }) => {
-  const [stackStatus, setStackStatus] = useState<StackStatus | null>(null);
+interface MediaFrameProps {
+  src: string;
+  alt: string;
+  aspectClass: string;
+  fallbackTitle: string;
+  fallbackIcon: React.ReactNode;
+  imgClassName?: string;
+}
 
-  useEffect(() => {
-    fetch('/api/stack/status')
-      .then(res => res.json())
-      .then(data => {
-        setStackStatus(data);
-      })
-      .catch(err => {
-        console.error("Failed to load stack status", err);
-      });
-  }, []);
+const MediaFrame: React.FC<MediaFrameProps> = ({
+  src,
+  alt,
+  aspectClass,
+  fallbackTitle,
+  fallbackIcon,
+  imgClassName = ''
+}) => {
+  const [hasError, setHasError] = useState(false);
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
-      {/* Hero Banner */}
-      <div className="relative overflow-hidden rounded-2xl border border-cyan-500/30 bg-gradient-to-br from-slate-900 via-slate-950 to-cyan-950/40 p-8 shadow-2xl">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none -mr-20 -mt-20"></div>
-        <div className="relative z-10 flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-          <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-cyan-500/30 bg-cyan-950/40 text-cyan-400 text-xs font-mono tracking-wider">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-              BUDDY SENSEI • SKILL ISSUE CONCEPT
-            </div>
-            <h1 className="text-3xl md:text-5xl font-extrabold text-white tracking-tight">
-              Aetherium Protocol & <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-emerald-400">Gaming Coach Hub</span>
+    <div className={`relative w-full overflow-hidden rounded-xl bg-slate-900 ${aspectClass}`}>
+      {!hasError ? (
+        <img
+          src={src}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onError={() => setHasError(true)}
+          className={`h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.02] ${imgClassName}`}
+        />
+      ) : (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 bg-gradient-to-br from-slate-900 to-slate-950 p-6 text-center text-slate-400">
+          {fallbackIcon}
+          <span className="text-sm font-medium text-slate-300">{fallbackTitle}</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const QUICK_DIRECTORY: Array<{ label: string; description: string; tab: Tab }> = [
+  {
+    label: 'Rig Optimizer',
+    description: 'Estimate CPU and GPU bottlenecks across target resolutions and save hardware profiles.',
+    tab: 'rig'
+  },
+  {
+    label: 'Guides & Tips',
+    description: 'Read structured playbooks, hero match notes, and console troubleshooting procedures.',
+    tab: 'guides'
+  },
+  {
+    label: 'ClientBase & Roster',
+    description: 'Manage player dossiers, coaching assessments, and targeted skill interventions.',
+    tab: 'clientbase'
+  },
+  {
+    label: 'The Meta',
+    description: 'Browse synchronized hero, tactic, and build entries across competitive titles.',
+    tab: 'registry'
+  },
+  {
+    label: 'Google Drive Sync',
+    description: 'Inspect exported progress snapshots and scheduled replay backups.',
+    tab: 'drive'
+  },
+  {
+    label: '3D Catalogue',
+    description: 'Explore interactive hero and tactical component entries in 3D space.',
+    tab: 'catalogue'
+  }
+];
+
+export const LandingTab: React.FC<LandingTabProps> = ({ onNavigate }) => {
+  const [stackStatus, setStackStatus] = useState<StackStatus | null>(null);
+  const [trackedGamesCount, setTrackedGamesCount] = useState<number>(5);
+  const [isAddGameOpen, setIsAddGameOpen] = useState(false);
+
+  // Invite pass redemption form state (connected to POST /api/invites/claim)
+  const [inviteCode, setInviteCode] = useState('');
+  const [callsign, setCallsign] = useState('');
+  const [claimState, setClaimState] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
+  const [claimMessage, setClaimMessage] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/stack/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) {
+          setStackStatus(data);
+        }
+      })
+      .catch(() => {
+        // Keep baseline defaults if telemetry endpoint is temporarily unavailable
+      });
+
+    fetch('/api/games/library')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.games)) {
+          setTrackedGamesCount(data.games.length);
+        }
+      })
+      .catch(() => {
+        // Keep baseline count if endpoint is unavailable
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleOpenAddGame = () => {
+    setIsAddGameOpen(true);
+  };
+
+  const handleClaimInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedCode = inviteCode.trim();
+    const trimmedCallsign = callsign.trim();
+
+    if (!trimmedCode) {
+      setClaimState('error');
+      setClaimMessage('Enter an invite code to redeem a squad seat.');
+      return;
+    }
+
+    if (trimmedCallsign.length < 2) {
+      setClaimState('error');
+      setClaimMessage('Enter a call sign of at least 2 characters.');
+      return;
+    }
+
+    setClaimState('submitting');
+    setClaimMessage('');
+
+    try {
+      const res = await fetch('/api/invites/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: trimmedCode, callsign: trimmedCallsign })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setClaimState('error');
+        setClaimMessage(data?.error || 'Could not redeem invite code. Verify the code and try again.');
+        return;
+      }
+      setClaimState('success');
+      setClaimMessage(data?.message || `Invite ${trimmedCode} redeemed for ${trimmedCallsign}.`);
+      setInviteCode('');
+      setCallsign('');
+    } catch {
+      setClaimState('error');
+      setClaimMessage('Network error while contacting the invite service. Please try again.');
+    }
+  };
+
+  const consoleName = stackStatus?.bedrockHardware?.console || 'Xbox One';
+  const osBuild = stackStatus?.bedrockHardware?.osBuild || '10.0.26100.7815';
+  const throughput = stackStatus?.bedrockHardware?.networkThroughput || '400Mbps';
+  const targetLatency = stackStatus?.bedrockHardware?.targetLatency || '4ms';
+  const aiModel = stackStatus?.aiGateway?.model || 'gemini-helium';
+  const repoName = stackStatus?.githubRepo || 'emergenceofone-glitch/Buddy';
+  const branchName = stackStatus?.branch || 'main';
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-16 pb-12 pt-2">
+      {/* 1. Hero Section: Proposition + Single Focal Visual */}
+      <section className="space-y-10">
+        <div className="grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12 lg:gap-12">
+          <div className="flex flex-col justify-center space-y-6 lg:col-span-6">
+            <p className="text-xs font-medium tracking-wide text-slate-400">
+              Buddy Sensei
+              <span className="mx-2 text-slate-600" aria-hidden="true">·</span>
+              Competitive coaching and match telemetry
+            </p>
+
+            <h1
+              className="font-bold tracking-tight text-white"
+              style={{ fontSize: 'clamp(2.25rem, 4vw, 3.5rem)', lineHeight: 1.08, textWrap: 'balance' }}
+            >
+              Review every frame. Track every season. Fix what actually loses matches.
             </h1>
-            <p className="text-slate-400 max-w-2xl text-sm md:text-base leading-relaxed">
-              Full-spectrum telemetry architecture for high-velocity competitive gaming. Live multimodal VOD analysis, 
-              Marvel Rivals S0/S1 ledger synchronization, Forza 313 km/h apex benchmarking, and automated cross-platform dispatch.
+
+            <p className="max-w-xl text-base leading-relaxed text-slate-400">
+              Bring VOD breakdowns, seasonal performance ledgers, squad training plans, and automated
+              highlight publishing into one disciplined workspace built for players and coaches.
             </p>
+
+            <div className="flex flex-wrap items-center gap-4 pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigate('clinic')}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-cyan-500 px-6 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-cyan-400 cursor-pointer"
+              >
+                Open Clinic VOD Review
+                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenAddGame}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-slate-900/60 px-4 py-2.5 text-sm font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 cursor-pointer"
+              >
+                <Plus className="h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
+                Add Game
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('chat')}
+                className="inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap shrink-0 px-1 text-sm font-medium text-slate-300 underline decoration-slate-700 underline-offset-4 transition-colors hover:text-white hover:decoration-cyan-400 cursor-pointer"
+              >
+                Ask AI Coach
+                <ArrowUpRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto shrink-0">
-            <button 
-              onClick={() => onNavigate('clinic')}
-              className="px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-black font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition-all cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Film className="w-4 h-4 shrink-0" />
-              Launch Clinic VOD
-            </button>
-            <button 
+          <div className="lg:col-span-6">
+            <div className="group h-full overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/40 p-2">
+              <MediaFrame
+                src={heroStudioImg}
+                alt="Minimalist esports coaching and match review desk displaying tactical contour maps and waveforms"
+                aspectClass="aspect-[16/10] lg:h-full lg:min-h-[340px]"
+                fallbackTitle="Coaching Review Studio"
+                fallbackIcon={<Terminal className="h-8 w-8 text-cyan-400" aria-hidden="true" />}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Full-width 4-column Baseline Strip (unboxed, hairline-separated) */}
+        <div className="grid grid-cols-2 gap-y-6 border-y border-slate-800/80 py-6 lg:grid-cols-4 lg:divide-x lg:divide-slate-800/80">
+          <div className="pr-4 lg:pr-6">
+            <div className="text-xs text-slate-400">Network target</div>
+            <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-white">
+              {throughput} · {targetLatency}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">Sustained uplink latency</div>
+          </div>
+
+          <div className="lg:px-6">
+            <div className="text-xs text-slate-400">Console baseline</div>
+            <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-white">
+              {consoleName}
+            </div>
+            <div className="mt-0.5 font-mono text-xs tabular-nums text-slate-500">OS {osBuild}</div>
+          </div>
+
+          <div className="pr-4 lg:px-6">
+            <div className="text-xs text-slate-400">AI coaching model</div>
+            <div className="mt-1 font-mono text-lg font-semibold text-white truncate">
+              {aiModel}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">Streaming session guidance</div>
+          </div>
+
+          <div className="lg:pl-6">
+            <div className="text-xs text-slate-400">Cloud sync</div>
+            <div className="mt-1 text-lg font-semibold text-white truncate">
+              Firebase · {branchName}
+            </div>
+            <div className="mt-0.5 font-mono text-xs text-slate-500 truncate">{repoName}</div>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Core Capabilities: Asymmetric Bento Grid */}
+      <section className="space-y-8">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+          <div className="space-y-1.5">
+            <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              Core Coaching Workflows
+            </h2>
+            <p className="max-w-2xl text-sm text-slate-400">
+              Four tightly linked modules that take a session from raw capture to measurable adjustment.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('dashboard')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 text-sm font-medium text-cyan-400 transition-colors hover:text-cyan-300 cursor-pointer"
+          >
+            Open Live Dashboard
+            <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          {/* 01. Wide Card: The Clinic VOD Review */}
+          <article className="group flex flex-col justify-between gap-5 rounded-2xl border border-slate-800 bg-slate-950/60 p-5 transition-colors hover:border-slate-700 lg:col-span-2">
+            <MediaFrame
+              src={vodClinicImg}
+              alt="Precision video editing timeline workstation with multi-track frame markers"
+              aspectClass="aspect-[16/9]"
+              fallbackTitle="The Clinic VOD Timeline"
+              fallbackIcon={<Film className="h-8 w-8 text-cyan-400" aria-hidden="true" />}
+            />
+
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+              <div className="max-w-xl space-y-1.5">
+                <p className="text-xs text-slate-400">
+                  Marvel Rivals
+                  <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                  Cyberpunk 2077
+                  <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                  Timestamped markers
+                </p>
+                <h3 className="text-xl font-semibold tracking-tight text-white">
+                  01. The Clinic VOD Review
+                </h3>
+                <p className="text-sm leading-relaxed text-slate-400">
+                  Scrub match footage with frame-level notes for mistimed cooldowns, crosshair drift,
+                  and console crash triggers including the 0:35 Brain Wash mirror deadlock.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('clinic')}
+                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 text-sm font-medium text-cyan-400 transition-colors hover:text-cyan-300 cursor-pointer"
+              >
+                Launch Clinic Player
+                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </button>
+            </div>
+          </article>
+
+          {/* 02. Narrow Card: AI Coach Terminal */}
+          <article className="flex flex-col justify-between gap-6 rounded-2xl border border-slate-800 bg-slate-900/40 p-6 transition-colors hover:border-slate-700">
+            <div className="space-y-4">
+              <p className="text-xs text-slate-400">
+                Real-time dialogue
+                <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                Streaming responses
+              </p>
+              <h3 className="text-xl font-semibold tracking-tight text-white">
+                02. AI Coach Terminal
+              </h3>
+              <p className="text-sm leading-relaxed text-slate-400">
+                Ask tactical questions grounded in your tracked matchups, tuning splits, and hardware
+                constraints. Get direct adjustments and concrete drill checklists before queuing again.
+              </p>
+
+              <div className="divide-y divide-slate-800/80 border-t border-slate-800/80 pt-2 text-xs text-slate-300">
+                <div className="py-2.5">Compare S0 Iron Man vs S1 Invisible Woman pacing</div>
+                <div className="py-2.5">Diagnose Quick Resume memory crashes on Xbox One</div>
+                <div className="py-2.5">Tighten Forza differential lock for faster corner exit</div>
+              </div>
+            </div>
+
+            <button
+              type="button"
               onClick={() => onNavigate('chat')}
-              className="px-5 py-3 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 text-sm font-medium text-cyan-400 transition-colors hover:text-cyan-300 cursor-pointer"
             >
-              <Terminal className="w-4 h-4 text-cyan-400 shrink-0" />
-              AI Coach Terminal
+              Start Coaching Session
+              <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </button>
+          </article>
+
+          {/* 03. Narrow Card: Game Tracker & Ledgers */}
+          <article className="flex flex-col justify-between gap-6 rounded-2xl border border-slate-800 bg-slate-900/40 p-6 transition-colors hover:border-slate-700">
+            <div className="space-y-4">
+              <p className="text-xs text-slate-400">
+                Season 0 vs Season 1
+                <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">{trackedGamesCount}</span> games tracked
+              </p>
+              <h3 className="text-xl font-semibold tracking-tight text-white">
+                03. Game Tracker &amp; Ledgers
+              </h3>
+              <p className="text-sm leading-relaxed text-slate-400">
+                Side-by-side records across competitive seasons so you can separate real progress from
+                variance.
+              </p>
+
+              <dl className="divide-y divide-slate-800/80 border-t border-slate-800/80 text-sm">
+                <div className="flex items-baseline justify-between gap-4 py-2.5">
+                  <dt className="text-slate-400">S0 Iron Man win rate</dt>
+                  <dd className="font-mono font-semibold tabular-nums text-white">67.2%</dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-4 py-2.5">
+                  <dt className="text-slate-400">S1 Invisible Woman XP</dt>
+                  <dd className="font-mono font-semibold tabular-nums text-white">213.9</dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-4 py-2.5">
+                  <dt className="text-slate-400">Forza dead-heat run</dt>
+                  <dd className="font-mono font-semibold tabular-nums text-white">00:08.809</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => onNavigate('library')}
+                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 text-sm font-medium text-cyan-400 transition-colors hover:text-cyan-300 cursor-pointer"
+              >
+                Inspect Match Ledgers
+                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenAddGame}
+                className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap shrink-0 text-xs font-medium text-slate-300 transition-colors hover:text-white cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
+                Add game
+              </button>
+            </div>
+          </article>
+
+          {/* 04. Wide Card: Cross-Post Broadcast Studio */}
+          <article className="group flex flex-col justify-between gap-5 rounded-2xl border border-slate-800 bg-slate-950/60 p-5 transition-colors hover:border-slate-700 lg:col-span-2">
+            <MediaFrame
+              src={broadcastStudioImg}
+              alt="Creator broadcast studio desk with microphone, audio mixer, and vertical smartphone framing monitor"
+              aspectClass="aspect-[16/9]"
+              imgClassName="object-[50%_20%]"
+              fallbackTitle="Broadcast & Clip Studio"
+              fallbackIcon={<Mic className="h-8 w-8 text-cyan-400" aria-hidden="true" />}
+            />
+
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+              <div className="max-w-xl space-y-1.5">
+                <p className="text-xs text-slate-400">
+                  Twitch xcentricg
+                  <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                  9:16 vertical framing
+                  <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                  Multi-channel queue
+                </p>
+                <h3 className="text-xl font-semibold tracking-tight text-white">
+                  04. Cross-Post Broadcast Studio
+                </h3>
+                <p className="text-sm leading-relaxed text-slate-400">
+                  Turn captured stream highlights into vertical 9:16 cuts and queue dispatches across
+                  Instagram Reels, YouTube Shorts, Facebook, Threads, X, and PSN in one pass.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('crosspost')}
+                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 text-sm font-medium text-cyan-400 transition-colors hover:text-cyan-300 cursor-pointer"
+              >
+                Open Broadcast Studio
+                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      {/* 3. Proof of Impact: Grounded Benchmarks (adjacent to capabilities) */}
+      <section className="space-y-6 border-y border-slate-800/80 py-10">
+        <div className="grid grid-cols-1 gap-8 md:grid-cols-3 md:gap-10">
+          <div className="space-y-2.5">
+            <div className="font-mono text-3xl font-bold tracking-tight tabular-nums text-white">
+              47 Heroes · 20 Maps
+            </div>
+            <p className="text-sm leading-relaxed text-slate-400">
+              Complete Locker Room coverage for team-up synergies, hero counters, and linked goals
+              mapped directly to repeatable training tasks.
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('locker')}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 pt-1 text-sm font-medium text-slate-200 transition-colors hover:text-cyan-400 cursor-pointer"
+            >
+              Open Locker Room
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="font-mono text-3xl font-bold tracking-tight tabular-nums text-white">
+              313 km/h · 12k Chains
+            </div>
+            <p className="text-sm leading-relaxed text-slate-400">
+              Logged Forza Horizon top-speed and skill-chain baselines tracked beside active anomalies,
+              live KPI charts, and session timers.
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('dashboard')}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 pt-1 text-sm font-medium text-slate-200 transition-colors hover:text-cyan-400 cursor-pointer"
+            >
+              Inspect Telemetry
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="font-mono text-3xl font-bold tracking-tight tabular-nums text-white">
+              33 Automated Checks
+            </div>
+            <p className="text-sm leading-relaxed text-slate-400">
+              21 logic checks and 12 interface tests verifying Quick Resume isolation, differential
+              math, and modal flows before every scrim block.
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('tests')}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 pt-1 text-sm font-medium text-slate-200 transition-colors hover:text-cyan-400 cursor-pointer"
+            >
+              Run Test Suite
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </button>
           </div>
         </div>
+      </section>
 
-        {/* GitHub Sync Status Bar */}
-        <div className="mt-8 pt-6 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono">
-          <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 flex items-center gap-3">
-            <GitBranch className="w-4 h-4 text-cyan-400 shrink-0" />
-            <div>
-              <div className="text-slate-500 text-[10px] uppercase">GitHub Sync</div>
-              <div className="text-slate-200 font-semibold truncate">{stackStatus?.githubRepo || "emergenceofone-glitch/Buddy"}</div>
-              <div className="text-emerald-400 text-[10px]">main branch connected</div>
-            </div>
-          </div>
-
-          <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 flex items-center gap-3">
-            <Server className="w-4 h-4 text-purple-400 shrink-0" />
-            <div>
-              <div className="text-slate-500 text-[10px] uppercase">Cloud Layer</div>
-              <div className="text-slate-200 font-semibold">{stackStatus?.cloudProvider || "Firebase (Firestore + Auth)"}</div>
-              <div className="text-purple-400 text-[10px]">Auth + Security Rules Active</div>
-            </div>
-          </div>
-
-          <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 flex items-center gap-3">
-            <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />
-            <div>
-              <div className="text-slate-500 text-[10px] uppercase">Bedrock Console</div>
-              <div className="text-slate-200 font-semibold">{stackStatus?.bedrockHardware?.console || "Xbox One"} {stackStatus?.bedrockHardware?.osBuild || "10.0.26100"}</div>
-              <div className="text-emerald-400 text-[10px]">{stackStatus?.bedrockHardware?.networkThroughput || "400Mbps"} • {stackStatus?.bedrockHardware?.targetLatency || "4ms"} Target</div>
-            </div>
-          </div>
-
-          <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 flex items-center gap-3">
-            <Zap className="w-4 h-4 text-yellow-400 shrink-0" />
-            <div>
-              <div className="text-slate-500 text-[10px] uppercase">AI Gateway</div>
-              <div className="text-slate-200 font-semibold">{stackStatus?.aiGateway?.model || "gemini-3.8-flash"}</div>
-              <div className="text-yellow-400 text-[10px]">SSE Stream Ready</div>
-            </div>
+      {/* 4. Directory + Real Invite Pass Redemption */}
+      <section className="grid grid-cols-1 items-start gap-12 lg:grid-cols-12">
+        <div className="space-y-4 lg:col-span-7">
+          <h2 className="text-xl font-bold tracking-tight text-white">
+            More Modules
+          </h2>
+          <div className="divide-y divide-slate-800/80 border-t border-slate-800/80">
+            {QUICK_DIRECTORY.map((item) => (
+              <button
+                key={item.tab}
+                type="button"
+                onClick={() => onNavigate(item.tab)}
+                className="group flex w-full items-center justify-between gap-4 py-4 text-left transition-colors hover:bg-slate-900/30 cursor-pointer px-1"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-semibold text-white transition-colors group-hover:text-cyan-400">
+                    {item.label}
+                  </div>
+                  <div className="text-xs text-slate-400 truncate sm:whitespace-normal">
+                    {item.description}
+                  </div>
+                </div>
+                <ArrowRight
+                  className="h-4 w-4 shrink-0 text-slate-500 transition-transform group-hover:translate-x-0.5 group-hover:text-cyan-400"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
           </div>
         </div>
-      </div>
 
-      {/* Feature Grid / Core Routing Navigators */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {/* Card 1: The Clinic */}
-        <div 
-          onClick={() => onNavigate('clinic')}
-          className="group relative p-6 rounded-2xl border border-slate-800 bg-slate-900/40 hover:bg-slate-900 hover:border-cyan-500/50 transition-all cursor-pointer space-y-4"
-        >
-          <div className="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400 group-hover:scale-110 transition-transform">
-            <Film className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white group-hover:text-cyan-400 transition-colors">The Clinic (VOD Telemetry)</h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-red-950/60 text-red-400 border border-red-800/40">CB2077-001 Live</span>
-            </div>
-            <p className="text-slate-400 text-xs mt-1">
-              Multimodal video frame analysis. Live breakdown of CB2077-001 mirror crash at 0:35, Brain Wash Kabayan PISCES fix, and precision weave markers.
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 lg:col-span-5">
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-bold tracking-tight text-white">
+              Redeem Squad Invite
+            </h2>
+            <p className="text-sm text-slate-400">
+              Have a Skill Issue pass? Claim your seat and register your pilot dossier immediately.
             </p>
           </div>
-          <div className="flex items-center text-xs font-mono text-cyan-400 group-hover:translate-x-1 transition-transform">
-            Enter Clinic Player <ArrowRight className="w-3.5 h-3.5 ml-1" />
-          </div>
-        </div>
 
-        {/* Card 2: Game Tracker & Ledgers */}
-        <div 
-          onClick={() => onNavigate('library')}
-          className="group relative p-6 rounded-2xl border border-slate-800 bg-slate-900/40 hover:bg-slate-900 hover:border-emerald-500/50 transition-all cursor-pointer space-y-4"
-        >
-          <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 group-hover:scale-110 transition-transform">
-            <Activity className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white group-hover:text-emerald-400 transition-colors">Game Tracker & Ledgers</h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">S0 vs S1</span>
+          <form onSubmit={handleClaimInvite} className="mt-6 space-y-4" noValidate>
+            <div className="space-y-1.5">
+              <label htmlFor="landing-invite-code" className="block text-xs font-medium text-slate-300">
+                Invite code
+              </label>
+              <input
+                id="landing-invite-code"
+                type="text"
+                value={inviteCode}
+                onChange={(e) => {
+                  setInviteCode(e.target.value);
+                  if (claimState !== 'idle') setClaimState('idle');
+                }}
+                placeholder="SKILL-ISSUE-1234"
+                className="w-full min-h-[42px] rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2 font-mono text-sm text-white placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
+              />
             </div>
-            <p className="text-slate-400 text-xs mt-1">
-              Marvel Rivals S0 Iron Man 67.2% vs S1 Invisible Woman 213.9 XP/1158 block. Forza 00:08.809 dead-heat, 313 km/h apex, and 12k skill chains.
-            </p>
-          </div>
-          <div className="flex items-center text-xs font-mono text-emerald-400 group-hover:translate-x-1 transition-transform">
-            Inspect Ledgers <ArrowRight className="w-3.5 h-3.5 ml-1" />
-          </div>
-        </div>
 
-        {/* Card 3: Skill Issue & Pilot Dossiers */}
-        <div 
-          onClick={() => onNavigate('invites')}
-          className="group relative p-6 rounded-2xl border border-slate-800 bg-slate-900/40 hover:bg-slate-900 hover:border-purple-500/50 transition-all cursor-pointer space-y-4"
-        >
-          <div className="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 group-hover:scale-110 transition-transform">
-            <Users className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white group-hover:text-purple-400 transition-colors">Skill Issue & Pilot Dossiers</h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/60 text-purple-400 border border-purple-800/40">Claiming Portal</span>
+            <div className="space-y-1.5">
+              <label htmlFor="landing-callsign" className="block text-xs font-medium text-slate-300">
+                Call sign
+              </label>
+              <input
+                id="landing-callsign"
+                type="text"
+                value={callsign}
+                onChange={(e) => {
+                  setCallsign(e.target.value);
+                  if (claimState !== 'idle') setClaimState('idle');
+                }}
+                placeholder="Your in-game handle"
+                className="w-full min-h-[42px] rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2 text-sm text-white placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
+              />
             </div>
-            <p className="text-slate-400 text-xs mt-1">
-              Issue and redeem 'Skill Issue' invite codes. Manage pilot dossiers, squad clearances, sync latencies, and syndicate seat assignments.
-            </p>
-          </div>
-          <div className="flex items-center text-xs font-mono text-purple-400 group-hover:translate-x-1 transition-transform">
-            Claim / Manage Invites <ArrowRight className="w-3.5 h-3.5 ml-1" />
-          </div>
-        </div>
 
-        {/* Card 4: Locker Room */}
-        <div 
-          onClick={() => onNavigate('locker')}
-          className="group relative p-6 rounded-2xl border border-slate-800 bg-slate-900/40 hover:bg-slate-900 hover:border-yellow-500/50 transition-all cursor-pointer space-y-4"
-        >
-          <div className="w-12 h-12 rounded-xl bg-yellow-500/10 border border-yellow-500/20 flex items-center justify-center text-yellow-400 group-hover:scale-110 transition-transform">
-            <Shield className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white group-hover:text-yellow-400 transition-colors">Locker Room & Team-Ups</h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-yellow-950/60 text-yellow-400 border border-yellow-800/40">47 Heroes • 20 Maps</span>
+            {claimState === 'error' && (
+              <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-800/50 bg-red-950/40 p-3 text-xs text-red-300">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{claimMessage}</span>
+              </div>
+            )}
+
+            {claimState === 'success' && (
+              <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-800/50 bg-emerald-950/40 p-3 text-xs text-emerald-300">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{claimMessage}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={claimState === 'submitting'}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-cyan-400 disabled:opacity-60 cursor-pointer"
+            >
+              {claimState === 'submitting' ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+                  Redeeming Pass...
+                </>
+              ) : (
+                'Redeem Invite Pass'
+              )}
+            </button>
+
+            <div className="pt-1 text-right">
+              <button
+                type="button"
+                onClick={() => onNavigate('invites')}
+                className="text-xs font-medium text-slate-400 underline decoration-slate-700 underline-offset-4 transition-colors hover:text-white cursor-pointer"
+              >
+                Manage all invites and dossiers
+              </button>
             </div>
-            <p className="text-slate-400 text-xs mt-1">
-              Aetherium skeletons, team-up combos (Gamma Overdrive, Lightning Relay). Bidirectional Goal &lt;-&gt; Task useReducer with BULK_LINK_TASKS.
-            </p>
-          </div>
-          <div className="flex items-center text-xs font-mono text-yellow-400 group-hover:translate-x-1 transition-transform">
-            Open Locker Regimens <ArrowRight className="w-3.5 h-3.5 ml-1" />
-          </div>
+          </form>
         </div>
+      </section>
 
-        {/* Card 5: Cross-Post Studio */}
-        <div 
-          onClick={() => onNavigate('crosspost')}
-          className="group relative p-6 rounded-2xl border border-slate-800 bg-slate-900/40 hover:bg-slate-900 hover:border-pink-500/50 transition-all cursor-pointer space-y-4"
-        >
-          <div className="w-12 h-12 rounded-xl bg-pink-500/10 border border-pink-500/20 flex items-center justify-center text-pink-400 group-hover:scale-110 transition-transform">
-            <Share2 className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white group-hover:text-pink-400 transition-colors">Cross-Post Studio</h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-pink-950/60 text-pink-400 border border-pink-800/40">Eklipse 9:16</span>
-            </div>
-            <p className="text-slate-400 text-xs mt-1">
-              Twitch 'xcentricg' automated pipeline. Crop to 9:16 vertical and dispatch 3-in-1 to Instagram Reels, FB, Threads, YouTube Shorts, X &amp; PSN.
-            </p>
-          </div>
-          <div className="flex items-center text-xs font-mono text-pink-400 group-hover:translate-x-1 transition-transform">
-            Launch Broadcast Pipeline <ArrowRight className="w-3.5 h-3.5 ml-1" />
-          </div>
-        </div>
-
-        {/* Card 6: 33 Verification Tests */}
-        <div 
-          onClick={() => onNavigate('tests')}
-          className="group relative p-6 rounded-2xl border border-slate-800 bg-slate-900/40 hover:bg-slate-900 hover:border-cyan-400/50 transition-all cursor-pointer space-y-4"
-        >
-          <div className="w-12 h-12 rounded-xl bg-cyan-400/10 border border-cyan-400/20 flex items-center justify-center text-cyan-400 group-hover:scale-110 transition-transform">
-            <CheckCircle2 className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white group-hover:text-cyan-400 transition-colors">33 Verification Tests</h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">21 Logic + 12 UI</span>
-            </div>
-            <p className="text-slate-400 text-xs mt-1">
-              Live automated test suite verifying all XCG v2.0 addendum specifications, Quick Resume segregation, differential calculations, and UI modals.
-            </p>
-          </div>
-          <div className="flex items-center text-xs font-mono text-cyan-400 group-hover:translate-x-1 transition-transform">
-            Run Test Suite <ArrowRight className="w-3.5 h-3.5 ml-1" />
-          </div>
-        </div>
-      </div>
-
-      {/* Bedrock Hardware Telemetry Callout */}
-      <div className="p-6 rounded-2xl border border-slate-800 bg-slate-900/50 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+      {/* 5. Quiet Footer */}
+      <footer className="flex flex-col items-start justify-between gap-4 border-t border-slate-800/80 pt-8 text-xs text-slate-500 sm:flex-row sm:items-center">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-mono text-cyan-400 uppercase tracking-wider">
-            <Gauge className="w-4 h-4" />
-            Bedrock Hardware Spec: {stackStatus?.bedrockHardware?.console || "Xbox One"} OS {stackStatus?.bedrockHardware?.osBuild || "10.0.26100.7815"}
-          </div>
-          <div className="text-sm text-slate-300">
-            Telemetry Target: <span className="text-white font-mono font-semibold">{stackStatus?.bedrockHardware?.networkThroughput || "400Mbps"} Throughput</span> • <span className="text-white font-mono font-semibold">{stackStatus?.bedrockHardware?.targetLatency || "4ms"} Latency</span>. Manual Quick Resume rules:
-            <span className="text-emerald-400 font-mono ml-2">Preserve KCD</span> • <span className="text-red-400 font-mono ml-1">Disable Cyberpunk for CB2077-001 Mirror Crash</span>.
-          </div>
+          <div className="text-sm font-semibold text-slate-200">Buddy Sensei</div>
+          <p className="font-mono tabular-nums">
+            {consoleName} OS {osBuild} · KCD Quick Resume preserved · Cyberpunk 2077 manual cold boot
+          </p>
         </div>
 
-        <button 
-          onClick={() => onNavigate('dashboard')}
-          className="px-4 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-mono text-slate-200 transition-all shrink-0 cursor-pointer"
-        >
-          View Live Telemetry Matrix
-        </button>
-      </div>
+        <nav aria-label="Footer quick links" className="flex flex-wrap items-center gap-5">
+          <button type="button" onClick={() => onNavigate('clinic')} className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-200 cursor-pointer">
+            The Clinic
+          </button>
+          <button type="button" onClick={() => onNavigate('chat')} className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-200 cursor-pointer">
+            AI Coach
+          </button>
+          <button type="button" onClick={() => onNavigate('library')} className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-200 cursor-pointer">
+            Ledgers
+          </button>
+          <button type="button" onClick={() => onNavigate('rig')} className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-200 cursor-pointer">
+            Rig Optimizer
+          </button>
+          <button type="button" onClick={() => onNavigate('tests')} className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-200 cursor-pointer">
+            Verification
+          </button>
+        </nav>
+      </footer>
+
+      <AddGameModal
+        isOpen={isAddGameOpen}
+        onClose={() => setIsAddGameOpen(false)}
+        onGameAdded={(_game, totalGames) => {
+          setTrackedGamesCount((prev) => (typeof totalGames === 'number' ? totalGames : prev + 1));
+        }}
+        onViewLibrary={() => onNavigate('library')}
+      />
     </div>
   );
 };
